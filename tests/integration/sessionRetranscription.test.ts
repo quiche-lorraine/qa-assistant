@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { updateSessionMetadata } from '../../src/main/output/SessionStatusStore';
 import { retranscribeSession } from '../../src/main/output/SessionRetranscriber';
 import { transcribeSessionAudio } from '../../src/main/transcription/SessionAudioTranscriber';
 import { ProviderTranscriptionError } from '../../src/main/transcription/cloudTranscription';
@@ -99,6 +100,20 @@ async function readJson(path: string): Promise<Record<string, unknown>> {
 }
 
 describe('retranscribeSession', () => {
+  it('keeps edits saved during the transcription', async () => {
+    const { outputRoot, sessionDir } = await savedSession();
+    const edited = [{ id: 'item-1', transcription: 'Edited meanwhile.', timestamp: START, screenshots: [] }];
+    const result = await retranscribeSession(sessionDir, {
+      outputRoot,
+      transcribe: async () => {
+        await updateSessionMetadata(sessionDir, { reviewFeedbackItems: edited });
+        return { engine: 'Local Whisper (small)', segments: [{ text: 'New words.', startSec: 4 }] };
+      },
+    });
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('Your edits were kept') });
+    expect((await readJson(join(sessionDir, 'metadata.json'))).reviewFeedbackItems).toEqual(edited);
+  });
+
   it('rebuilds the items, report and metadata from the new transcript', async () => {
     const { outputRoot, sessionDir } = await savedSession({ reviewedAt: '2026-12-01T10:00:00.000Z' });
     const transcribe = vi.fn(async () => ({

@@ -20,12 +20,12 @@ import type {
   Screenshot,
 } from '../../shared/types';
 import { feedbackAnalyzer } from '../analysis';
-import { readSavedReviewSession } from './SavedReviewStore';
+import { hasSameFeedbackItems, readSavedReviewSession } from './SavedReviewStore';
 import { updateSavedReviewSession } from './SavedReviewUpdater';
 
 /** Same pause as the live pipeline: longer silences start a new item. */
 const GROUP_GAP_MS = 2_200;
-/** Limits of the review editor (SavedReviewUpdater). */
+/** Most items worth reviewing one by one: the closest ones are merged past it. */
 const MAX_REVIEW_ITEMS = 200;
 const MAX_SCREENSHOTS_PER_ITEM = 20;
 
@@ -245,6 +245,11 @@ export async function retranscribeSession(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { success: false, error: `Transcription failed: ${message}. The session was left unchanged.` };
+  }
+
+  const current = await readSavedReviewSession(sessionDir);
+  if (!current || !hasSameFeedbackItems(review, current)) {
+    return { success: false, error: 'The session was edited during the transcription. Your edits were kept: transcribe it again to replace them.' };
   }
 
   const segments = transcript.segments.map((segment) => ({

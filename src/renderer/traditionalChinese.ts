@@ -443,6 +443,18 @@ const EXACT_TRANSLATIONS: Record<string, string> = {
   'Test Key': '測試金鑰',
   'Verified!': '已驗證！',
   'Saving…': '儲存中……',
+  'Write Report Again': '重新撰寫報告',
+  'Unsaved edits are kept in the editor': '尚未儲存的編輯會保留在編輯器中',
+  'Your unsaved edits were restored.': '已還原您尚未儲存的編輯。',
+  'This session changed since you started these edits. Saving them replaces the newer version.':
+    '此工作階段在您開始編輯後已變更。儲存會取代較新的版本。',
+  'Discard My Edits': '捨棄我的編輯',
+  'Your edits are saved in a report without AI. The AI report is kept in feedback-report.ai.md. For an AI report with your edits, go back to the report and choose Write Report Again.':
+    '您的編輯已儲存在不含 AI 的報告中。AI 報告保留在 feedback-report.ai.md。若要取得包含編輯的 AI 報告，請返回報告並選擇「重新撰寫報告」。',
+  'The session was edited while the report was being written. Your edits were kept: write the report again to include them.':
+    '撰寫報告期間工作階段已被編輯。您的編輯已保留：請重新撰寫報告以納入編輯。',
+  'The session was edited during the transcription. Your edits were kept: transcribe it again to replace them.':
+    '轉錄期間工作階段已被編輯。您的編輯已保留：請重新轉錄以取代編輯。',
 
   // Recording guidance, annotation, and processing states.
   Paused: '已暫停',

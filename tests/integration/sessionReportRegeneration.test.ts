@@ -14,6 +14,7 @@ import {
   sessionFromReview,
   type RegeneratedReport,
 } from '../../src/main/output/SessionReportRegenerator';
+import { updateSessionMetadata } from '../../src/main/output/SessionStatusStore';
 import type { Session } from '../../src/main/SessionController';
 import type { MarkedIssuePayload } from '../../src/shared/types';
 
@@ -112,6 +113,34 @@ function aiReport(content: string): RegeneratedReport {
 }
 
 describe('regenerateSessionReport', () => {
+  it('keeps what changed in the session while the report was being written', async () => {
+    const { outputRoot, sessionDir } = await savedSession();
+    const choice = { provider: 'report:server', model: null, profile: null };
+    const remote = { uploadedAt: '2026-12-13T11:59:00.000Z' };
+
+    const written = await regenerateSessionReport(sessionDir, choice, {
+      outputRoot,
+      analyze: async () => {
+        await updateSessionMetadata(sessionDir, { status: 'done', remote });
+        return aiReport('# Checkout\n\nNew report.\n');
+      },
+    });
+    expect(written.success).toBe(true);
+    expect(await readJson(join(sessionDir, 'metadata.json'))).toMatchObject({ status: 'done', remote });
+
+    const edited = [{ id: 'item-1', transcription: 'Edited meanwhile.', timestamp: START, screenshots: [] }];
+    const refused = await regenerateSessionReport(sessionDir, choice, {
+      outputRoot,
+      analyze: async () => {
+        await updateSessionMetadata(sessionDir, { reviewFeedbackItems: edited });
+        return aiReport('# Checkout\n\nReport without the edit.\n');
+      },
+    });
+    expect(refused).toMatchObject({ success: false, error: expect.stringContaining('Your edits were kept') });
+    expect((await readJson(join(sessionDir, 'metadata.json'))).reviewFeedbackItems).toEqual(edited);
+    expect(await readFile(join(sessionDir, 'feedback-report.md'), 'utf8')).toContain('New report.');
+  });
+
   it('writes the new report from the saved items and records the run', async () => {
     const { outputRoot, sessionDir } = await savedSession();
     let analyzed: Session | undefined;

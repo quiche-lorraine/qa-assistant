@@ -238,6 +238,35 @@ describe('SavedReviewUpdater', () => {
       .rejects.toThrow('ordinal does not match saved marked evidence');
   });
 
+  it('saves a long session, and an item whose text was emptied', async () => {
+    const { outputRoot, sessionDir, sessionId } = await fixture();
+    const review = reviewSession(sessionId);
+    review.feedbackItems = Array.from({ length: 450 }, (_, index) => ({
+      id: `item-${index}`,
+      transcription: index === 0 ? '' : `Feedback ${index}`,
+      timestamp: 1_700_000_000_000 + index,
+      screenshots: [],
+    }));
+
+    await expect(updateSavedReviewSession(review, sessionDir, outputRoot)).resolves.toMatchObject({ success: true });
+    const report = await readFile(join(sessionDir, 'feedback-report.md'), 'utf8');
+    expect(report).toContain('Untitled feedback');
+    expect(report).toContain('Feedback 449');
+  });
+
+  it('keeps a copy of the AI report it replaces, and no later basic one', async () => {
+    const { outputRoot, sessionDir, sessionId } = await fixture();
+    const aiReport = '# Report\n\n> AI-analyzed by Claude | Duration: 5s\n\nThe AI wrote this.\n';
+    await writeFile(join(sessionDir, 'feedback-report.md'), aiReport, 'utf8');
+    const copyPath = join(sessionDir, 'feedback-report.ai.md');
+
+    await expect(updateSavedReviewSession(reviewSession(sessionId), sessionDir, outputRoot))
+      .resolves.toMatchObject({ success: true, aiReportCopyPath: copyPath });
+    const second = await updateSavedReviewSession(reviewSession(sessionId), sessionDir, outputRoot);
+    expect(second.aiReportCopyPath).toBeUndefined();
+    expect(await readFile(copyPath, 'utf8')).toBe(aiReport);
+  });
+
   it('rejects an ordinary row that reuses a saved marked-evidence identity', async () => {
     const { outputRoot, sessionDir, sessionId } = await fixture();
     const review = reviewSession(sessionId);
@@ -249,9 +278,9 @@ describe('SavedReviewUpdater', () => {
 
   it.each([
     [
-      'more than 200 feedback items',
+      'more than 5000 feedback items',
       (review: ReviewSession) => {
-        review.feedbackItems = Array.from({ length: 201 }, (_, index) => ({
+        review.feedbackItems = Array.from({ length: 5_001 }, (_, index) => ({
           id: `item-${index}`,
           transcription: `Feedback ${index}`,
           timestamp: index,
@@ -263,7 +292,7 @@ describe('SavedReviewUpdater', () => {
     [
       'an overlong transcription',
       (review: ReviewSession) => {
-        review.feedbackItems[0].transcription = 'x'.repeat(20_001);
+        review.feedbackItems[0].transcription = 'x'.repeat(200_001);
       },
       'feedback transcription',
     ],

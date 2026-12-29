@@ -20,6 +20,7 @@ import { SessionEditor } from './SessionEditor';
 import { RetranscribeSection } from './RetranscribeSection';
 import { RegenerateReportSection } from './RegenerateReportSection';
 import { FeedbackServiceSection } from './FeedbackServiceSection';
+import { removeStoredDraft } from '../reviewDraftStorage';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
   countSessionsByStatus,
@@ -61,6 +62,8 @@ export function SessionsView({ selectionRequest = null }: SessionsViewProps): Re
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
   const [report, setReport] = useState<SessionReportContent | null>(null);
   const [reportState, setReportState] = useState<LoadState>('ready');
   const [notice, setNotice] = useState<string | null>(null);
@@ -101,8 +104,9 @@ export function SessionsView({ selectionRequest = null }: SessionsViewProps): Re
   useEffect(() => {
     void refreshSessions();
     void checkServiceConfigured();
-    const unsubscribe = window.markuprx.workspace.onSessionsChanged(() => {
+    const unsubscribe = window.markuprx.workspace.onSessionsChanged(({ sessionId }) => {
       void refreshSessions();
+      if (sessionId && sessionId === selectedIdRef.current) setReportRevision((revision) => revision + 1);
     });
     const onFocus = () => {
       void refreshSessions();
@@ -234,6 +238,7 @@ export function SessionsView({ selectionRequest = null }: SessionsViewProps): Re
     if (!ids.length) return;
     try {
       const result = await window.markuprx.output.deleteSessions(ids);
+      result.deleted.forEach((id) => removeStoredDraft(window.localStorage, id));
       setCheckedIds((current) => new Set([...current].filter((id) => !result.deleted.includes(id))));
       showNotice(result.failed.length === 0
         ? `${result.deleted.length} session${result.deleted.length === 1 ? '' : 's'} deleted`
@@ -454,11 +459,15 @@ export function SessionsView({ selectionRequest = null }: SessionsViewProps): Re
 
         {selected && editing && editableReport && (
           <SessionEditor
+            key={editableReport.id}
             report={editableReport}
             onSaved={handleSaved}
             onCopyReportPath={() => { void copyReportPath(); }}
             onOpenFolder={() => { void openFolder(); }}
-            onClose={() => setEditing(false)}
+            onClose={(hasUnsavedEdits) => {
+              setEditing(false);
+              if (hasUnsavedEdits) showNotice('Unsaved edits are kept in the editor');
+            }}
           />
         )}
 

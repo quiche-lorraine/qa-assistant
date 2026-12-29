@@ -1021,6 +1021,8 @@ export interface AgentExportResult {
 export interface SaveResult {
   success: boolean;
   path?: string;
+  /** Set when this save replaced a report written by an AI provider: where it is kept. */
+  aiReportCopyPath?: string;
   error?: string;
 }
 

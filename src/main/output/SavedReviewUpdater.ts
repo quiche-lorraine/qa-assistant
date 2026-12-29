@@ -24,10 +24,16 @@ import {
   markdownGenerator,
   type Session as MarkdownSession,
 } from './MarkdownGenerator';
+import { updateSessionMetadata } from './SessionStatusStore';
 
-const MAX_REVIEW_ITEMS = 200;
-const MAX_TRANSCRIPTION_LENGTH = 20_000;
+// Bounds against malformed input only: an hour of narration must stay below.
+const MAX_REVIEW_ITEMS = 5_000;
+const MAX_TRANSCRIPTION_LENGTH = 200_000;
 const MAX_SHORT_TEXT_LENGTH = 500;
+/** Copy of the AI report that a save from the editor replaces with a basic one. */
+export const AI_REPORT_COPY_FILENAME = 'feedback-report.ai.md';
+/** Line StructuredMarkdownBuilder writes at the top of every AI report. */
+const AI_REPORT_PATTERN = /^> AI-analyzed by /m;
 const PRESERVED_REPORT_HEADINGS = [
   'Session Recording',
   'Session Audio',
@@ -66,6 +72,14 @@ interface StoredReviewMetadata {
 function requiredString(value: unknown, label: string, maxLength: number): string {
   if (typeof value !== 'string' || !value.trim() || value.length > maxLength) {
     throw new Error(`Invalid review ${label}.`);
+  }
+  return value.trim();
+}
+
+/** The text of an item, which may be emptied in the editor. */
+function transcriptionText(value: unknown): string {
+  if (typeof value !== 'string' || value.length > MAX_TRANSCRIPTION_LENGTH) {
+    throw new Error('Invalid review feedback transcription.');
   }
   return value.trim();
 }
@@ -114,11 +128,7 @@ export function sanitizeReviewSession(input: ReviewSession): ReviewSession {
 
     return {
       id: requiredString(item.id || `item-${index + 1}`, 'feedback identifier', 128),
-      transcription: requiredString(
-        item.transcription,
-        'feedback transcription',
-        MAX_TRANSCRIPTION_LENGTH,
-      ),
+      transcription: transcriptionText(item.transcription),
       timestamp: finiteTimestamp(item.timestamp, 'feedback timestamp'),
       screenshots,
       ...(typeof item.title === 'string' && item.title.trim()
@@ -332,20 +342,18 @@ export async function updateSavedReviewSession(
     markedScreenshotCount + reviewScreenshotCount,
   );
   const itemCount = ordinaryFeedbackItems.length + markedIssues.length;
-  const nextMetadata: StoredReviewMetadata = {
-    ...metadata,
+  const changedMetadata: Partial<StoredReviewMetadata> = {
     startTime: sanitized.startTime,
     endTime: sanitized.endTime,
     itemCount,
     screenshotCount,
     markedIssues,
     reviewFeedbackItems: sanitized.feedbackItems,
-    reviewedAt: new Date().toISOString(),
+    // An undefined field is left out of the file.
+    ...(options.retranscription
+      ? { reviewedAt: undefined, retranscription: { ...options.retranscription } }
+      : { reviewedAt: new Date().toISOString() }),
   };
-  if (options.retranscription) {
-    delete nextMetadata.reviewedAt;
-    nextMetadata.retranscription = { ...options.retranscription };
-  }
   const summary = [
     '# Quick Summary',
     '',
@@ -366,10 +374,19 @@ export async function updateSavedReviewSession(
     '',
   ].join('\n');
 
+  const replacesAiReport = AI_REPORT_PATTERN.test(previousReport);
+  if (replacesAiReport) {
+    await atomicWrite(join(safeSessionDir, AI_REPORT_COPY_FILENAME), previousReport);
+  }
   await Promise.all([
     atomicWrite(reportPath, report),
     atomicWrite(summaryPath, summary),
-    atomicWrite(metadataPath, `${JSON.stringify(nextMetadata, null, 2)}\n`),
+    // Merged into the file as it is now: the status or the upload may have changed it.
+    updateSessionMetadata(safeSessionDir, changedMetadata),
   ]);
-  return { success: true, path: requestedReportPath };
+  return {
+    success: true,
+    path: requestedReportPath,
+    ...(replacesAiReport ? { aiReportCopyPath: join(resolve(sessionDir), AI_REPORT_COPY_FILENAME) } : {}),
+  };
 }

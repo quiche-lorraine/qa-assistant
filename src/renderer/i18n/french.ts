@@ -570,6 +570,19 @@ const EXACT_TRANSLATIONS: Record<string, string> = {
   'This session was saved before its feedback items were kept, so its report cannot be written again.':
     'Cette session date d’avant la conservation des retours : son rapport ne peut pas être réécrit.',
 
+  'Write Report Again': 'Réécrire le rapport',
+  'Unsaved edits are kept in the editor': "Les modifications non enregistrées sont gardées dans l'éditeur",
+  'Your unsaved edits were restored.': 'Vos modifications non enregistrées ont été retrouvées.',
+  'This session changed since you started these edits. Saving them replaces the newer version.':
+    'Cette session a changé depuis le début de ces modifications. Les enregistrer remplace la version plus récente.',
+  'Discard My Edits': 'Abandonner mes modifications',
+  'Your edits are saved in a report without AI. The AI report is kept in feedback-report.ai.md. For an AI report with your edits, go back to the report and choose Write Report Again.':
+    "Vos modifications sont enregistrées dans un rapport sans IA. Le rapport de l'IA est gardé dans feedback-report.ai.md. Pour un rapport de l'IA avec vos modifications, revenez au rapport et choisissez « Réécrire le rapport ».",
+  'The session was edited while the report was being written. Your edits were kept: write the report again to include them.':
+    "La session a été modifiée pendant l'écriture du rapport. Vos modifications sont gardées : réécrivez le rapport pour les inclure.",
+  'The session was edited during the transcription. Your edits were kept: transcribe it again to replace them.':
+    'La session a été modifiée pendant la transcription. Vos modifications sont gardées : transcrivez-la à nouveau pour les remplacer.',
+
   // Providers and services
   'Your providers': 'Vos providers',
   'Add provider': 'Ajouter un provider',
