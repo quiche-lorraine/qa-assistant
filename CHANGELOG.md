@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.2](https://github.com/quiche-lorraine/qa-assistant/compare/v0.8.1...v0.8.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* keep recorded sessions when the recording ends unexpectedly ([#56](https://github.com/quiche-lorraine/qa-assistant/issues/56)) ([daf2bb5](https://github.com/quiche-lorraine/qa-assistant/commit/daf2bb55048464404fdadf90dbc0f1221fd40c89))
+* make transcription and reports reliable for long sessions ([#58](https://github.com/quiche-lorraine/qa-assistant/issues/58)) ([b4cd91d](https://github.com/quiche-lorraine/qa-assistant/commit/b4cd91d6d53430f306c193fb8e5e83ffb95d6fba))
+* protect review edits and finish interrupted uploads ([#59](https://github.com/quiche-lorraine/qa-assistant/issues/59)) ([7413670](https://github.com/quiche-lorraine/qa-assistant/commit/741367002be7e363869b46d82869003c78053290))
+
 ## [0.8.1](https://github.com/quiche-lorraine/qa-assistant/compare/v0.8.0...v0.8.1) (2026-12-29)
 
 
