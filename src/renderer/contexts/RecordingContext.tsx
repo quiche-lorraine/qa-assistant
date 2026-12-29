@@ -15,7 +15,7 @@ import type {
   AnnotationMode,
 } from '../../shared/types';
 import { getScreenRecordingRenderer } from '../capture/ScreenRecordingRenderer';
-import { cleanupFailedRecordingStart } from '../capture/recordingFailureCleanup';
+import { cleanupFailedRecordingStart, recorderStoppedMidSession } from '../capture/recordingFailureCleanup';
 import { disableAnnotationDrawing } from '../capture/annotationPauseSafety';
 import { stopRecordingWithMarkedIssue } from '../capture/recordingStopSequencing';
 import { useCrashRecovery } from '../components';
@@ -148,6 +148,7 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const screenRecorderRef = useRef(getScreenRecordingRenderer());
   const screenSyncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const annotationSessionIdRef = useRef<string | null>(null);
+  const recorderStartedSessionIdRef = useRef<string | null>(null);
 
   // ---------------------------------------------------------------------------
   // Crash recovery
@@ -254,12 +255,16 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return;
         }
 
+        if (recorderStoppedMidSession(recorder.isRecording(), recorderStartedSessionIdRef.current, activeSession.id)) {
+          return;
+        }
         if (!recorder.isRecording()) {
           try {
             const captureTarget = activeSession.metadata.captureTarget;
             await recorder.start(captureTarget
               ? { sessionId: activeSession.id, target: captureTarget }
               : { sessionId: activeSession.id, sourceId: activeSession.sourceId });
+            recorderStartedSessionIdRef.current = activeSession.id;
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Unknown screen recording error.';
             console.warn('[RecordingContext] Continuous screen recording failed for selected source:', message);
