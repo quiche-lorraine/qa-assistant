@@ -36,6 +36,7 @@ class FakeService {
   sessions = new Map<string, FakeSession>();
   pages: Array<{ sessions: unknown[]; cursor: string | null }> = [];
   failStatus: number | null = null;
+  failScreenshots = false;
   clock = Date.UTC(2026, 11, 16, 8, 0, 0);
 
   private tick(): string {
@@ -79,6 +80,9 @@ class FakeService {
     }
     const shot = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/screenshots\/([^/]+)$/);
     if (shot && method === 'PUT') {
+      if (this.failScreenshots) {
+        return json(503, { error: 'Failure.' });
+      }
       this.sessions.get(decodeURIComponent(shot[1]))!.screenshots.add(decodeURIComponent(shot[2]));
       return json(204, null);
     }
@@ -357,6 +361,42 @@ describe('FeedbackSync', () => {
     const result = await sync.uploadSession(dir);
     expect(result.ok).toBe(false);
     expect((await readSessionMetadata(dir)).remote).toBeUndefined();
+  });
+
+  it('does not show a half-sent session as sent, and sends the rest at the next sync', async () => {
+    const dir = await makeSession(root, 'session-1');
+    dirs.push(dir);
+    service.failScreenshots = true;
+    await expect(sync.uploadSession(dir)).resolves.toMatchObject({ ok: false });
+
+    // The service lists the part it received; the local session stays unsent.
+    service.pages = [{ sessions: [service.view('session-1')], cursor: null }];
+    await expect(sync.sync()).resolves.toMatchObject({ ok: true, updated: 0 });
+    expect((await readSessionMetadata(dir)).remote).toBeUndefined();
+
+    // A status chosen in the meantime reaches the service with the rest.
+    await updateSessionMetadata(dir, { status: 'todo' });
+    service.failScreenshots = false;
+    await sync.sync();
+    const metadata = await readSessionMetadata(dir);
+    expect(parseRemoteSessionState(metadata.remote)).not.toBeNull();
+    expect(metadata).not.toHaveProperty('pendingUpload');
+    expect(metadata.status).toBe('todo');
+    expect(service.sessions.get('session-1')).toMatchObject({ status: 'todo' });
+    expect(service.sessions.get('session-1')?.screenshots.size).toBe(2);
+  });
+
+  it('keeps the status an agent set on a half-sent session', async () => {
+    const dir = await makeSession(root, 'session-1');
+    dirs.push(dir);
+    service.failScreenshots = true;
+    await sync.uploadSession(dir);
+    service.sessions.get('session-1')!.status = 'done';
+    await updateSessionMetadata(dir, { status: 'todo' });
+    service.failScreenshots = false;
+    await sync.sync();
+    expect((await readSessionMetadata(dir)).status).toBe('done');
+    expect(service.sessions.get('session-1')?.status).toBe('done');
   });
 
   it('sends a local status change, and keeps it pending when the service fails', async () => {
