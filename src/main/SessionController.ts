@@ -15,7 +15,9 @@
 import Store from 'electron-store';
 import { BrowserWindow } from 'electron';
 import { randomUUID } from 'crypto';
+import { join } from 'path';
 import { audioCapture, type AudioChunk } from './audio/AudioCapture';
+import { recordingsTempDir } from './capture/recordingsTempDir';
 import type { TranscriptEvent } from './transcription/types';
 import { recoverTranscript, normalizeTranscriptTimestamp } from './transcription/TranscriptionRecoveryService';
 import {
@@ -56,6 +58,15 @@ export const RECORDING_LIMITS = {
   WARNING_DURATION_MS: 25 * 60_000,  // 25 minutes - show warning
   MAX_DURATION_MS: 30 * 60_000,       // 30 minutes - force stop
 } as const;
+
+/** The Electron UI tests shorten the limits; the warning keeps its share of the maximum. */
+function recordingLimits(): { warningMs: number; maxMs: number } {
+  const testMaxMs = Number(process.env.MARKUPRX_E2E_MAX_RECORDING_MS || 0);
+  if (process.env.MARKUPRX_E2E === '1' && testMaxMs > 0) {
+    return { warningMs: testMaxMs / 2, maxMs: testMaxMs };
+  }
+  return { warningMs: RECORDING_LIMITS.WARNING_DURATION_MS, maxMs: RECORDING_LIMITS.MAX_DURATION_MS };
+}
 
 /**
  * @deprecated Screenshot capture during recording has been removed.
@@ -119,6 +130,10 @@ export interface SessionControllerEvents {
   onFeedbackItem: (item: FeedbackItem) => void;
   onTranscriptBufferChange?: (events: TranscriptEvent[]) => void;
   onError: (error: Error) => void;
+  /** Something the user must know while the recording goes on. */
+  onWarning?: (message: string) => void;
+  /** The recording reached its maximum duration: the listener stops and saves the session. */
+  onMaxDuration?: () => void;
 }
 
 function cloneMarkedIssues(issues: MarkedIssuePayload[] | undefined): MarkedIssuePayload[] {
@@ -522,7 +537,9 @@ export class SessionController {
 
     // Start audio capture with timeout
     const audioStarted = await this.withTimeout(
-      this.audioCaptureService.start().then(() => true),
+      this.audioCaptureService.start(
+        this.session ? join(recordingsTempDir(), `${this.session.id}-audio`) : undefined,
+      ).then(() => true),
       remaining2,
       false,
       'AudioCapture.start()'
@@ -623,6 +640,25 @@ export class SessionController {
     );
 
     return completedSession;
+  }
+
+  /**
+   * Stop capturing without processing, for a quit during a recording: the audio
+   * and video already on disk are offered for recovery at the next launch.
+   */
+  async suspend(): Promise<void> {
+    if (this.state !== 'recording') return;
+    this.transition('stopping');
+    await this.withTimeout(
+      this.cleanupServicesAsync().then(() => this.audioCaptureService.flushRecoveryFile()),
+      STATE_TIMEOUTS.stopping!,
+      undefined,
+      'suspend',
+    );
+    this.session = null;
+    this.resetSessionRuntimeState();
+    store.set('currentSession', null);
+    this.transitionForced('idle');
   }
 
   /**
@@ -852,8 +888,12 @@ export class SessionController {
     return exported;
   }
 
-  clearCapturedAudio(): void {
-    this.audioCaptureService.clearCapturedAudio();
+  hasCapturedAudio(): boolean {
+    return this.audioCaptureService.hasCapturedAudio();
+  }
+
+  clearCapturedAudio(options?: { keepRecoveryFile?: boolean }): void {
+    this.audioCaptureService.clearCapturedAudio(options);
   }
 
   /**
@@ -1099,6 +1139,14 @@ export class SessionController {
       error: error.message,
     });
 
+    if (service === 'audio' && this.state === 'recording') {
+      // The video goes on: ending or hiding the recording would lose more than the voice.
+      this.warn(this.audioCaptureService.isCapturing()
+        ? `Microphone problem · ${error.message}`
+        : 'Microphone lost · the video still records, without your voice');
+      return;
+    }
+
     // Handle based on service type
     switch (service) {
       case 'audio':
@@ -1124,6 +1172,11 @@ export class SessionController {
       message: error.message,
       category: errorHandler.categorizeError(error),
     });
+  }
+
+  private warn(message: string): void {
+    this.events?.onWarning?.(message);
+    this.emitToRenderer(IPC_CHANNELS.SESSION_WARNING, { message });
   }
 
   // ===========================================================================
@@ -1239,30 +1292,27 @@ export class SessionController {
    */
   private checkRecordingDuration(): void {
     const elapsed = this.getActiveDurationMs();
+    const limits = recordingLimits();
 
     // Warning at 25 minutes
-    if (!this.recordingWarningShown && elapsed >= RECORDING_LIMITS.WARNING_DURATION_MS) {
+    if (!this.recordingWarningShown && elapsed >= limits.warningMs) {
       this.recordingWarningShown = true;
       const remainingMinutes = Math.ceil(
-        (RECORDING_LIMITS.MAX_DURATION_MS - elapsed) / 60_000
+        (limits.maxMs - elapsed) / 60_000
       );
 
       console.log(`[SessionController] Recording warning: ${remainingMinutes} minutes remaining`);
 
-      this.emitToRenderer(IPC_CHANNELS.SESSION_WARNING, {
-        type: 'duration',
-        message: `Recording will auto-stop in ${remainingMinutes} minutes`,
-        remainingMs: RECORDING_LIMITS.MAX_DURATION_MS - elapsed,
-      });
+      this.warn(`30-minute limit · stops and saves in ${remainingMinutes} min`);
     }
 
     // Force stop at 30 minutes
-    if (elapsed >= RECORDING_LIMITS.MAX_DURATION_MS) {
+    if (elapsed >= limits.maxMs) {
       console.log('[SessionController] Recording max duration reached, auto-stopping');
-      this.emitToRenderer(IPC_CHANNELS.SESSION_WARNING, {
-        type: 'maxDuration',
-        message: 'Maximum recording duration reached. Stopping automatically.',
-      });
+      if (this.events?.onMaxDuration) {
+        this.events.onMaxDuration();
+        return;
+      }
       void this.stop().catch((error) => {
         console.error('[SessionController] Auto-stop at max duration failed:', error);
         this.handleTimeoutError('Recording auto-stop failed');

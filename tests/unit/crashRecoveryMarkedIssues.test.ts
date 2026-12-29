@@ -87,14 +87,29 @@ describe('CrashRecovery marked issues', () => {
     issues[0].strokeIds.push('external');
     transcriptEvents[0].text = 'external mutation';
     vi.advanceTimersByTime(5_000);
-    const recovered = manager.getIncompleteSession()!;
+    // Read as the next launch would: a session being tracked is not offered for recovery.
+    expect(manager.getIncompleteSession()).toBeNull();
+    const nextLaunch = new CrashRecoveryManager();
+    const recovered = nextLaunch.getIncompleteSession()!;
     recovered.markedIssues![0].strokeIds.push('read-mutation');
 
-    expect(manager.getIncompleteSession()).toMatchObject({
+    expect(nextLaunch.getIncompleteSession()).toMatchObject({
       screenshotCount: 1,
       markedIssues: [{ id: 'marked-issue-001', strokeIds: ['one'] }],
       markedIssueAccumulator: { nextOrdinal: 2, nextRevision: 2 },
       transcriptEvents: [{ text: 'Persist this narration.' }],
     });
+  });
+
+  it('keeps a session waiting for recovery when another one is recorded', () => {
+    manager.startTracking(session());
+    manager.releaseForRecovery(session().id);
+    manager.startTracking({ ...session(), id: 'second' });
+    expect(manager.getRecoverableSessionIds()).toEqual(['second', session().id]);
+
+    manager.stopTracking();
+    expect(manager.getIncompleteSession()?.id).toBe(session().id);
+    manager.discardIncompleteSession();
+    expect(manager.getRecoverableSessionIds()).toEqual([]);
   });
 });

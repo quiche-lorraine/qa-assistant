@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ipcMain } from 'electron';
 import {
   AUDIO_IPC_CHANNELS,
@@ -29,8 +32,8 @@ describe('AudioCapture typed PCM IPC', () => {
     service.clearCapturedAudio();
   });
 
-  it('buffers Float32Array samples delivered through Electron IPC', async () => {
-    const startPromise = service.start();
+  async function start(recoveryBasePath?: string): Promise<void> {
+    const startPromise = service.start(recoveryBasePath);
     await vi.waitFor(() => {
       expect(
         vi.mocked(ipcMain.once).mock.calls.some(
@@ -42,6 +45,10 @@ describe('AudioCapture typed PCM IPC', () => {
       .find(([channel]) => channel === AUDIO_IPC_CHANNELS.CAPTURE_STARTED)?.[1];
     startedHandler?.({} as never);
     await startPromise;
+  }
+
+  it('buffers Float32Array samples delivered through Electron IPC', async () => {
+    await start();
 
     const chunkHandler = vi.mocked(ipcMain.on).mock.calls
       .filter(([channel]) => channel === AUDIO_IPC_CHANNELS.AUDIO_CHUNK)
@@ -60,5 +67,26 @@ describe('AudioCapture typed PCM IPC', () => {
       captured!.byteOffset,
       captured!.byteLength / Float32Array.BYTES_PER_ELEMENT,
     ))).toEqual([0.25, -0.5, 0.75]);
+  });
+
+  it('keeps a copy of the audio on disk while capturing, until the session is saved', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'markuprx-audio-recovery-'));
+    try {
+      await start(join(dir, 'abc-audio'));
+      const chunkHandler = vi.mocked(ipcMain.on).mock.calls
+        .filter(([channel]) => channel === AUDIO_IPC_CHANNELS.AUDIO_CHUNK)
+        .at(-1)?.[1];
+      for (const value of [0.25, 0.5]) {
+        chunkHandler?.({} as never, { samples: new Float32Array([value]), timestamp: 1, duration: 1 });
+        await service.flushRecoveryFile();
+      }
+      const saved = await readFile(join(dir, 'abc-audio.pcm'));
+      expect([saved.readFloatLE(0), saved.readFloatLE(4)]).toEqual([0.25, 0.5]);
+
+      service.clearCapturedAudio();
+      await vi.waitFor(async () => expect(await readdir(dir)).toEqual([]));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

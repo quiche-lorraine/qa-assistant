@@ -95,6 +95,7 @@ class AudioCaptureRenderer {
           api.audio.notifyCaptureStarted();
         } catch (error) {
           api.audio.sendCaptureError((error as Error).message);
+          api.audio.notifyCaptureStopped();
         }
       }
     });
@@ -182,6 +183,9 @@ class AudioCaptureRenderer {
       throw new Error(`Failed to access microphone: ${(error as Error).message}`);
     }
 
+    // Unplugged, or taken by another app. Our own track.stop() does not fire this event.
+    this.mediaStream.getAudioTracks?.()[0]?.addEventListener('ended', () => void this.handleMicrophoneLost(), { once: true });
+
     this.recorderMimeType = this.resolveRecorderMimeType();
 
     try {
@@ -228,6 +232,7 @@ class AudioCaptureRenderer {
       const message = recorderError instanceof Error ? recorderError.message : 'Unknown recorder error';
       const api = window.markuprx;
       api?.audio?.sendCaptureError(`Audio recorder error: ${message}`);
+      void this.handleMicrophoneLost();
     };
 
     try {
@@ -241,6 +246,13 @@ class AudioCaptureRenderer {
       await this.stopCapture();
       throw new Error(`Failed to start media recorder: ${(error as Error).message}`);
     }
+  }
+
+  /** Flushes what was captured, then tells the main process that the voice is no longer recorded. */
+  private async handleMicrophoneLost(): Promise<void> {
+    if (!this.capturing || this.stopping) return;
+    await this.stopCapture();
+    window.markuprx?.audio?.notifyCaptureStopped();
   }
 
   private resolveRecorderMimeType(): string {

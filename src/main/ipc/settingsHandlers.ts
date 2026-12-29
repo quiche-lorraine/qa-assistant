@@ -16,7 +16,14 @@ import { hotkeyManager } from '../HotkeyManager';
 import { crashRecovery } from '../CrashRecovery';
 import { fileManager } from '../output';
 import { AGENT_EXPORT_DIRECTORY } from '../output/AgentExport';
-import { restoreTempRecording, saveRecoveredSession } from '../recovery/RecoveredSessionWriter';
+import {
+  deleteTempCaptures,
+  restoreTempAudio,
+  restoreTempRecording,
+  saveRecoveredSession,
+} from '../recovery/RecoveredSessionWriter';
+import { transcribeRecoveredSession } from '../recovery/RecoveredSessionTranscriber';
+import { persistReviewItems } from '../output/SavedReviewStore';
 import { getMarkedIssueArtifactStore, recordingsTempDir } from './captureHandlers';
 import { isElectronTestHarnessAllowed } from '../e2e/ElectronTestHarness';
 import { PUBLIC_BRAND_NAME } from '../../shared/publicBrand';
@@ -219,7 +226,10 @@ export function registerSettingsHandlers(ctx: IpcContext, actions: SessionAction
     await settingsManager.deleteApiKey(FEEDBACK_SERVICE_SECRET).catch(() => {});
 
     settingsManager.reset();
-    crashRecovery.discardIncompleteSession();
+    for (const id of crashRecovery.getRecoverableSessionIds()) {
+      await deleteTempCaptures(recordingsTempDir(), id);
+      crashRecovery.discardIncompleteSession();
+    }
     crashRecovery.clearCrashLogs();
     sessionController.reset();
   });
@@ -565,8 +575,34 @@ export function registerSettingsHandlers(ctx: IpcContext, actions: SessionAction
       ).catch((error) => {
         console.warn('[Recovery] Failed to restore the screen recording:', error);
       });
+      const audioPath = await restoreTempAudio(
+        recordingsTempDir(),
+        session.id,
+        recovered.sessionDir,
+        recovered.reportPath,
+      ).catch((error) => {
+        console.warn('[Recovery] Failed to restore the audio:', error);
+        return null;
+      });
+      await persistReviewItems(recovered.sessionDir, recovered.reviewSession).catch((error) => {
+        console.warn('[Recovery] Failed to keep review items with the session:', error);
+      });
       // Only clear the recovery snapshot after every required report write succeeds.
       crashRecovery.discardIncompleteSession();
+
+      const refreshWorkspace = () => ctx.getWorkspaceWindow?.()?.webContents.send(
+        IPC_CHANNELS.WORKSPACE_SESSIONS_CHANGED,
+        { sessionId: recovered.session.id },
+      );
+      refreshWorkspace();
+      if (audioPath && recovered.session.transcriptBuffer.length === 0) {
+        // Takes minutes on a long session: the recovered session is usable meanwhile.
+        void transcribeRecoveredSession(recovered.sessionDir, fileManager.getOutputDirectory())
+          .then((result) => {
+            if (result.success) refreshWorkspace();
+            else console.warn('[Recovery] The recovered audio was not transcribed:', result.error);
+          });
+      }
 
       return {
         success: true,
@@ -596,7 +632,9 @@ export function registerSettingsHandlers(ctx: IpcContext, actions: SessionAction
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.CRASH_RECOVERY_DISCARD, () => {
+  ipcMain.handle(IPC_CHANNELS.CRASH_RECOVERY_DISCARD, async () => {
+    const discarded = crashRecovery.getIncompleteSession();
+    if (discarded) await deleteTempCaptures(recordingsTempDir(), discarded.id);
     crashRecovery.discardIncompleteSession();
     return { success: true };
   });

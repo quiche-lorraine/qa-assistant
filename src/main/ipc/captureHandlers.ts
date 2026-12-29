@@ -25,6 +25,9 @@ import type { IpcContext } from './types';
 import { probeCaptureContext } from '../capture/CaptureContextProbe';
 import { captureOverlayManager } from '../capture/CaptureOverlayManager';
 import { MarkedIssueArtifactStore } from '../capture/MarkedIssueArtifactStore';
+import { recordingsTempDir } from '../capture/recordingsTempDir';
+
+export { recordingsTempDir };
 
 const markedIssueArtifactStore = new MarkedIssueArtifactStore(
   join(app.getPath('temp'), 'markuprx-marked-issues'),
@@ -93,11 +96,6 @@ const finalizedScreenRecordings = new Map<string, FinalizedRecordingArtifact>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** Where screen recordings are written while a session runs; crash recovery reads them back from here. */
-export function recordingsTempDir(): string {
-  return join(app.getPath('temp'), 'markuprx-recordings');
 }
 
 export function extensionFromMimeType(mimeType?: string): string {
@@ -171,10 +169,6 @@ export function deleteFinalizedRecording(sessionId: string): void {
 
 export function getActiveScreenRecordings(): Map<string, RecordingArtifact> {
   return activeScreenRecordings;
-}
-
-export function getFinalizedScreenRecordings(): Map<string, FinalizedRecordingArtifact> {
-  return finalizedScreenRecordings;
 }
 
 // =============================================================================
@@ -399,9 +393,12 @@ export function registerCaptureHandlers(ctx: IpcContext): void {
         await recording.writeChain;
         return { success: true };
       } catch (error) {
+        const diskFull = (error as NodeJS.ErrnoException)?.code === 'ENOSPC';
         return {
           success: false,
-          error: error instanceof Error ? error.message : 'Failed to append recording chunk.',
+          error: diskFull
+            ? 'The disk is full.'
+            : error instanceof Error ? error.message : 'Failed to append recording chunk.',
         };
       }
     }

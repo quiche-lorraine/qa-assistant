@@ -53,7 +53,8 @@ export interface SessionActions {
     cancelled?: boolean;
     error?: string;
   }>;
-  stopSession: () => Promise<{
+  /** `reason`: why the recording ended by itself, told to the user. */
+  stopSession: (reason?: string) => Promise<{
     success: boolean;
     session?: SessionPayload;
     reportPath?: string;

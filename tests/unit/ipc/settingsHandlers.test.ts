@@ -33,6 +33,7 @@ vi.mock('../../../src/main/CrashRecovery', () => ({
   crashRecovery: {
     getIncompleteSession: vi.fn(() => null),
     discardIncompleteSession: vi.fn(),
+    getRecoverableSessionIds: vi.fn(() => ['crash-1']),
     clearCrashLogs: vi.fn(),
     getCrashLogs: vi.fn(() => []),
     updateSettings: vi.fn(),
@@ -48,6 +49,8 @@ vi.mock('../../../src/main/output', () => ({
 }));
 
 vi.mock('../../../src/main/recovery/RecoveredSessionWriter', () => ({
+  deleteTempCaptures: vi.fn(async () => undefined),
+  restoreTempAudio: vi.fn(async () => null),
   restoreTempRecording: vi.fn(async () => null),
   saveRecoveredSession: vi.fn(async () => ({
     session: {
@@ -61,6 +64,14 @@ vi.mock('../../../src/main/recovery/RecoveredSessionWriter', () => ({
     sessionDir: '/tmp/saved',
     reviewSession: {},
   })),
+}));
+
+vi.mock('../../../src/main/recovery/RecoveredSessionTranscriber', () => ({
+  transcribeRecoveredSession: vi.fn(async () => ({ success: true })),
+}));
+
+vi.mock('../../../src/main/output/SavedReviewStore', () => ({
+  persistReviewItems: vi.fn(async () => undefined),
 }));
 
 vi.mock('../../../src/main/ipc/captureHandlers', () => ({
@@ -374,8 +385,8 @@ describe('registerSettingsHandlers', () => {
       expect(crashRecovery.discardIncompleteSession).toHaveBeenCalled();
     });
 
-    it('CRASH_RECOVERY_DISCARD discards session', () => {
-      const result = handlers.get(IPC_CHANNELS.CRASH_RECOVERY_DISCARD)!({}) as { success: boolean };
+    it('CRASH_RECOVERY_DISCARD discards session', async () => {
+      const result = await handlers.get(IPC_CHANNELS.CRASH_RECOVERY_DISCARD)!({}) as { success: boolean };
       expect(result.success).toBe(true);
       expect(crashRecovery.discardIncompleteSession).toHaveBeenCalled();
     });

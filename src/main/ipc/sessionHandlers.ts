@@ -26,10 +26,10 @@ export function registerSessionHandlers(ctx: IpcContext, actions: SessionActions
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.SESSION_STOP, async () => {
+  ipcMain.handle(IPC_CHANNELS.SESSION_STOP, async (_, reason?: unknown) => {
     try {
       console.log('[Main] Stopping session');
-      return await actions.stopSession();
+      return await actions.stopSession(typeof reason === 'string' && reason ? reason.slice(0, 200) : undefined);
     } catch (error) {
       console.error('[IPC] SESSION_STOP failed:', error);
       return { success: false, error: error instanceof Error ? error.message : 'Failed to stop session' };

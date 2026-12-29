@@ -98,7 +98,6 @@ import {
   getScreenRecordingSnapshot,
   deleteFinalizedRecording,
   getActiveScreenRecordings,
-  getFinalizedScreenRecordings,
   getMarkedIssueArtifactStore,
   recordingsTempDir,
 } from './ipc';
@@ -212,6 +211,7 @@ let popover: PopoverManager | null = null;
 let workspaceWindow: WorkspaceWindowManager | null = null;
 let settingsManager: SettingsManager | null = null;
 let isQuitting = false;
+let suspendingForQuit = false;
 let hasCompletedOnboarding = false;
 const rendererRecoveryAttempts = new WeakMap<BrowserWindow, number>();
 let teardownAudioTelemetry: Array<() => void> = [];
@@ -264,6 +264,7 @@ function attachRendererDiagnostics(window: BrowserWindow, label: string): void {
 
   window.webContents.on('render-process-gone', (_event, details) => {
     console.error(`[Main] ${label} renderer process gone`, details);
+    if (window === mainWindow) saveSessionOfLostRenderer();
 
     const attempts = rendererRecoveryAttempts.get(window) ?? 0;
     if (attempts >= 3) {
@@ -291,6 +292,10 @@ function attachRendererDiagnostics(window: BrowserWindow, label: string): void {
     }, retryDelayMs);
   });
 
+  window.webContents.on('did-start-navigation', (details) => {
+    if (window === mainWindow && details.isMainFrame && !details.isSameDocument) saveSessionOfLostRenderer();
+  });
+
   window.webContents.on(
     'did-fail-load',
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -302,6 +307,16 @@ function attachRendererDiagnostics(window: BrowserWindow, label: string): void {
       );
     },
   );
+}
+
+/**
+ * The capture window holds the microphone and the video recorder. When it reloads or
+ * crashes, both are gone: save what was recorded before the new page starts over it.
+ */
+function saveSessionOfLostRenderer(): void {
+  if (sessionController.getState() !== 'recording') return;
+  showErrorNotification('Recording stopped early', 'The capture window restarted. Everything recorded so far is being saved.');
+  void stopSession();
 }
 
 function wireAudioTelemetry(): void {
@@ -434,10 +449,14 @@ function createWindow(): void {
 
   // Handle window close - hide instead of quit on macOS
   mainWindow.on('close', (event) => {
-    if (!isQuitting && process.platform === 'darwin') {
+    if (isQuitting) return;
+    if (process.platform === 'darwin') {
       event.preventDefault();
       mainWindow?.hide();
-      return;
+    } else if (sessionController.getState() === 'recording') {
+      // Quitting saves the recording first; closing this window would end it.
+      event.preventDefault();
+      app.quit();
     }
   });
 
@@ -1010,21 +1029,20 @@ async function attachRecordingToSessionOutput(
     } else {
       // The temp file is the only copy left: keep it so the recording is not lost.
       console.warn(`[Main] Session recording kept at ${artifact.tempPath}`);
+      showErrorNotification('Video not copied to the session', `It is kept at ${artifact.tempPath}`);
     }
   }
 }
 
 async function attachAudioToSessionOutput(
-  sessionId: string,
   sessionDir: string,
   markdownPath: string
 ): Promise<{ path: string; bytesWritten: number; durationMs: number; mimeType: string } | undefined> {
   const basePath = join(sessionDir, 'session-audio');
-  let exportedToDisk = false;
+  let keepRecoveryFile = false;
 
   try {
     const exported = await sessionController.exportCapturedAudio(basePath);
-    exportedToDisk = true;
     if (!exported || exported.bytesWritten <= 0) {
       return undefined;
     }
@@ -1043,17 +1061,12 @@ async function attachAudioToSessionOutput(
     };
   } catch (error) {
     console.warn('[Main] Failed to attach session audio to output:', error);
-    if (!exportedToDisk) {
-      // The audio only exists in memory: write it next to the temp recordings before clearing it.
-      const fallbackBase = join(recordingsTempDir(), `${sessionId}-audio`);
-      const fallback = await sessionController.exportCapturedAudio(fallbackBase).catch(() => null);
-      if (fallback) {
-        console.warn(`[Main] Session audio kept at ${fallback.path}`);
-      }
-    }
+    // The copy written during the recording is the only one left on disk.
+    keepRecoveryFile = true;
+    showErrorNotification('Audio not copied to the session', `It is kept in ${recordingsTempDir()}`);
     return undefined;
   } finally {
-    sessionController.clearCapturedAudio();
+    sessionController.clearCapturedAudio({ keepRecoveryFile });
   }
 }
 
@@ -1176,7 +1189,7 @@ function newSessionReportProfile(): {
   };
 }
 
-async function stopSession(): Promise<{
+async function stopSession(reason?: string): Promise<{
   success: boolean;
   session?: SessionPayload;
   reportPath?: string;
@@ -1186,8 +1199,9 @@ async function stopSession(): Promise<{
   error?: string;
 }> {
   let stoppedSessionId: string | null = null;
-  let reportSaved = false;
-  // Until the report is on disk, the crash snapshot and temp recording are the only copy.
+  // Until the report, video and audio are in the session folder, the crash snapshot
+  // and the temp files are the only copy.
+  let savedToSessionFolder = false;
   let keepForRecovery = false;
   const stopStartedAt = Date.now();
   let aiDurationMs = 0;
@@ -1259,6 +1273,10 @@ async function stopSession(): Promise<{
       };
     }
     stoppedSessionId = session.id;
+    crashRecovery.updateSession({ transcriptEvents: session.transcriptBuffer });
+    if (reason) {
+      showErrorNotification('Recording stopped early', `${reason} Everything recorded so far is being saved.`);
+    }
     console.log(
       `[Main:stopSession] Session stopped: ${session.id}, ` +
       `${session.feedbackItems.length} feedback items, ` +
@@ -1290,15 +1308,13 @@ async function stopSession(): Promise<{
       sessionController.setMarkedIssues(initiallyAssignedIssues, session.id);
     }
 
-    if (!hasTranscript && !hasRecording && !hasMarkedIssues) {
+    if (!hasTranscript && !hasRecording && !hasMarkedIssues && !sessionController.hasCapturedAudio()) {
       await cleanupRecordingArtifacts(session.id);
       sessionController.clearCapturedAudio();
       windowsTaskbar?.clearProgress();
-      return {
-        success: false,
-        error:
-          'No capture data was collected (no transcript or recording). Check microphone/screen capture access and retry.',
-      };
+      const message = 'No capture data was collected (no transcript or recording). Check microphone/screen capture access and retry.';
+      handleSessionError(new Error(message));
+      return { success: false, error: message };
     }
 
     emitProcessingProgress(10, 'preparing');
@@ -1343,14 +1359,12 @@ async function stopSession(): Promise<{
     console.log(`[Main:stopSession] Step 3/6 complete: save took ${saveDurationMs}ms`);
     if (!saveResult.success) {
       keepForRecovery = true;
-      sessionController.clearCapturedAudio();
+      sessionController.clearCapturedAudio({ keepRecoveryFile: true });
       windowsTaskbar?.clearProgress();
-      return {
-        success: false,
-        error: `${saveResult.error || 'Unable to save session report.'} The session will be offered for recovery at next launch.`,
-      };
+      const message = `${saveResult.error || 'Unable to save session report.'} The session will be offered for recovery at next launch.`;
+      handleSessionError(new Error(message));
+      return { success: false, error: message };
     }
-    reportSaved = true;
     emitProcessingProgress(64, 'saving');
 
     let finalizedMarkedIssues = structuredClone(session.metadata.markedIssues ?? []);
@@ -1381,10 +1395,13 @@ async function stopSession(): Promise<{
     );
 
     const audioArtifact = await attachAudioToSessionOutput(
-      session.id,
       saveResult.sessionDir,
       saveResult.markdownPath
     );
+
+    // From here a quit or a crash loses nothing: the session folder holds everything.
+    savedToSessionFolder = true;
+    crashRecovery.stopTracking(session.id);
 
     if (recordingArtifact) {
       sessionController.setSessionMetadata({
@@ -1767,23 +1784,26 @@ async function stopSession(): Promise<{
       error: transcriptionFailure?.message,
     };
   } catch (error) {
-    if (stoppedSessionId && !reportSaved) {
+    if (stoppedSessionId && !savedToSessionFolder) {
       keepForRecovery = true;
     } else if (stoppedSessionId) {
       await cleanupRecordingArtifacts(stoppedSessionId);
     }
     stopStopPhaseTicker();
-    sessionController.clearCapturedAudio();
+    sessionController.clearCapturedAudio({ keepRecoveryFile: keepForRecovery });
     console.error('[Main] Failed to stop session:', error);
     windowsTaskbar?.clearProgress();
     const message = error instanceof Error ? error.message : 'Unknown error';
+    handleSessionError(new Error(message));
     return {
       success: false,
       error: message,
     };
   } finally {
-    if (!keepForRecovery) {
-      crashRecovery.stopTracking(stoppedSessionId ?? undefined);
+    if (stoppedSessionId && keepForRecovery) {
+      crashRecovery.releaseForRecovery(stoppedSessionId);
+    } else if (stoppedSessionId) {
+      crashRecovery.stopTracking(stoppedSessionId);
     }
   }
 }
@@ -2076,7 +2096,7 @@ app.whenReady().then(async () => {
 
   const incompleteSession = crashRecovery.getIncompleteSession();
   await getMarkedIssueArtifactStore()
-    .cleanupStaleSessions(incompleteSession ? [incompleteSession.id] : [])
+    .cleanupStaleSessions(crashRecovery.getRecoverableSessionIds())
     .catch((error) => {
       console.warn('[Main] Failed to clean stale marked screenshot staging:', error);
     });
@@ -2158,6 +2178,13 @@ app.whenReady().then(async () => {
 
     attachRendererDiagnostics(popoverWindow, 'Popover');
     void loadRendererIntoWindow(popoverWindow, 'Popover');
+
+    // Alt+F4 must not close it: it holds the recorder, and quitting is in the tray menu.
+    popoverWindow.on('close', (event) => {
+      if (isQuitting) return;
+      event.preventDefault();
+      if (sessionController.getState() !== 'recording') popover?.hide();
+    });
 
     // Check if onboarding needed after window is ready
     popoverWindow.once('ready-to-show', () => {
@@ -2270,6 +2297,11 @@ app.whenReady().then(async () => {
       crashRecovery.updateSession({ transcriptEvents });
     },
     onError: handleSessionError,
+    onWarning: (message) => showErrorNotification('Recording', message),
+    onMaxDuration: () => {
+      showSuccessNotification('Recording', 'The 30-minute limit is reached. The session is being saved.');
+      void stopSession();
+    },
   });
 
   // 12. Check permissions on startup (macOS only)
@@ -2307,41 +2339,43 @@ app.on('window-all-closed', () => {
 });
 
 // Handle before quit
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (suspendingForQuit || sessionController.getState() === 'recording') {
+    event.preventDefault();
+    if (!suspendingForQuit) {
+      suspendingForQuit = true;
+      void suspendRecordingForQuit()
+        .catch((error) => console.error('[Main] Failed to suspend the recording:', error))
+        .finally(() => {
+          suspendingForQuit = false;
+          app.quit();
+        });
+    }
+    return;
+  }
+
   isQuitting = true;
   for (const model of modelDownloadManager.getAvailableModels()) {
     modelDownloadManager.cancelDownload(model.name);
   }
 });
 
+/** Puts a running recording aside, so quitting is quick and the next launch offers to recover it. */
+async function suspendRecordingForQuit(): Promise<void> {
+  const sessionId = sessionController.getSession()?.id;
+  await sessionController.suspend();
+  if (!sessionId) return;
+  await finalizeScreenRecording(sessionId);
+  crashRecovery.releaseForRecovery(sessionId);
+}
+
 // Handle app quit
 app.on('will-quit', async () => {
   console.log('[Main] App quitting, cleaning up...');
   disposeProviderConfigStore();
 
-  // Stop any active session
-  if (sessionController.getState() === 'recording') {
-    sessionController.cancel();
-  }
-
-  // Best-effort cleanup of temporary recording artifacts.
-  for (const [sessionId] of getActiveScreenRecordings()) {
-    const artifact = await finalizeScreenRecording(sessionId).catch(() => null);
-    if (artifact?.tempPath) {
-      await fs.unlink(artifact.tempPath).catch(() => {});
-    }
-    deleteFinalizedRecording(sessionId);
-  }
-  for (const artifact of getFinalizedScreenRecordings().values()) {
-    await fs.unlink(artifact.tempPath).catch(() => {});
-  }
-  getFinalizedScreenRecordings().clear();
-
-  // Clean up orphaned audio recovery buffer files (only on normal exit;
-  // crash recovery relies on these files still being present after a crash).
-  await audioCapture.clearRecoveryBuffers().catch((err) => {
-    console.warn('[Main] Failed to clear audio recovery buffers:', err);
-  });
+  // Recordings still in the temp folder belong to a session that is not saved yet:
+  // they stay there for recovery at the next launch.
 
   // Cleanup services
   teardownAudioTelemetry.forEach((teardown) => teardown());

@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  deleteTempCaptures,
+  restoreTempAudio,
   restoreTempRecording,
   buildRecoveredSession,
   saveRecoveredSession,
@@ -155,5 +157,39 @@ describe('restoreTempRecording', () => {
     expect(await readFile(report, 'utf8')).toContain('(./session-recording.webm)');
     expect((await readdir(recordings)).sort()).toEqual(['abc-audio.wav', 'other.webm']);
     expect(await restoreTempRecording(recordings, 'missing', sessionDir, report)).toBeNull();
+  });
+});
+
+describe('restoreTempAudio', () => {
+  it('restores encoded audio, or raw samples as a WAV file, and links it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'markuprx-restore-audio-'));
+    cleanupDirectories.push(root);
+    const recordings = join(root, 'recordings');
+    const sessionDir = join(root, 'session');
+    await mkdir(recordings);
+    await mkdir(sessionDir);
+    const report = join(sessionDir, 'feedback-report.md');
+    await writeFile(report, '# Report\n');
+    await writeFile(join(recordings, 'abc.webm'), 'video');
+    await writeFile(join(recordings, 'abc-audio.pcm'), 'first samples');
+    await writeFile(join(recordings, 'abc-audio.webm'), 'voice');
+    // Cut in the middle of a sample by the crash.
+    await writeFile(join(recordings, 'raw-audio.pcm'), Buffer.alloc(10));
+
+    expect(await restoreTempAudio(recordings, 'abc', sessionDir, report)).toBe(join(sessionDir, 'session-audio.webm'));
+    expect(await readFile(join(sessionDir, 'session-audio.webm'), 'utf8')).toBe('voice');
+    expect(await readFile(report, 'utf8')).toContain('(./session-audio.webm)');
+    expect((await readdir(recordings)).sort()).toEqual(['abc.webm', 'raw-audio.pcm']);
+
+    expect(await restoreTempAudio(recordings, 'raw', sessionDir, report)).toBe(join(sessionDir, 'session-audio.wav'));
+    const wav = await readFile(join(sessionDir, 'session-audio.wav'));
+    expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(wav.readUInt32LE(40)).toBe(8);
+    expect(await restoreTempAudio(recordings, 'missing', sessionDir, report)).toBeNull();
+
+    await writeFile(join(recordings, 'abc-audio.webm'), 'voice');
+    await writeFile(join(recordings, 'abcd.webm'), 'another session');
+    await deleteTempCaptures(recordings, 'abc');
+    expect(await readdir(recordings)).toEqual(['abcd.webm']);
   });
 });

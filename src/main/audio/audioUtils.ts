@@ -5,6 +5,10 @@
  * to eliminate duplication and centralize audio encoding logic.
  */
 
+/** Raw Float32 mono samples at 16 kHz, as captured: what a crash leaves when no encoded audio was produced. */
+export const RAW_PCM_EXTENSION = '.pcm';
+export const CAPTURE_SAMPLE_RATE = 16_000;
+
 /**
  * Map an audio MIME type to a file extension.
  * Handles common audio container formats.

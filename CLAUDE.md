@@ -191,7 +191,7 @@ When recording stops, the pipeline runs: audio transcription (Whisper) -> transc
 3. **Timer-only** (fallback) -- captures screenshots on a timer when no transcription is available
 
 ### Crash Recovery
-Session state auto-saves to disk every 5 seconds. On restart after a crash, the app detects the incomplete session and offers recovery.
+Session state auto-saves to disk every 5 seconds, and video and audio are appended to `<temp>/markuprx-recordings/<session id>*` while recording. On restart after a crash or a quit during a recording, the app offers to recover the session; the recovered audio is then transcribed in the background. Temp files are only deleted once the session folder holds everything. The 30-minute limit stops and saves like the Stop button.
 
 ### Clipboard Bridge
 When a session completes, the **file path** to the markdown document is copied to clipboard -- not the content. This is deliberate: the file persists on disk, and AI tools can read the full document including screenshots.

@@ -368,6 +368,7 @@ export class ScreenRecordingRenderer {
           })
           .catch((error) => {
             console.error('[ScreenRecordingRenderer] Chunk write failed:', error);
+            this.handleFatalCaptureEnd(error instanceof Error ? error.message : 'The video could not be written.');
           })
           .finally(() => {
             this.inFlightWrites.delete(writePromise);
@@ -695,7 +696,7 @@ export class ScreenRecordingRenderer {
         await this.waitForMarkedSnapshot(finalization.snapshotRevision).catch(() => false);
       }
       await this.stop();
-      await window.markuprx.session?.stop().catch((error) => {
+      await window.markuprx.session?.stop(reason).catch((error) => {
         console.error('[ScreenRecordingRenderer] Failed to stop session after capture failure:', error);
       });
     })().finally(() => {
