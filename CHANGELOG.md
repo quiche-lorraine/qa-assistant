@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/quiche-lorraine/qa-assistant/compare/v0.8.0...v0.8.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **recording:** keep the session when the captured window closes mid-recording ([#54](https://github.com/quiche-lorraine/qa-assistant/issues/54)) ([05a1801](https://github.com/quiche-lorraine/qa-assistant/commit/05a18018730f5b0c7877d2d9e7e5142a80d73369))
+
 ## [0.8.0](https://github.com/quiche-lorraine/qa-assistant/compare/v0.7.0...v0.8.0) (2026-12-17)
 
 
