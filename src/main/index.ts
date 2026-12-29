@@ -1262,7 +1262,11 @@ async function stopSession(reason?: string): Promise<{
 
     // Stop the session and get results
     console.log('[Main:stopSession] Step 1/6: Stopping session controller...');
-    const session = await sessionController.stop();
+    const session = await sessionController.stop((fraction) => {
+      stopStopPhaseTicker();
+      emitProcessingProgress(6 + fraction * 26, 'transcribing');
+      windowsTaskbar?.setProgress(0.06 + fraction * 0.26);
+    });
     stopStopPhaseTicker();
 
     if (!session) {
@@ -1317,11 +1321,9 @@ async function stopSession(reason?: string): Promise<{
       return { success: false, error: message };
     }
 
-    emitProcessingProgress(10, 'preparing');
-
     // Update progress: generating document (33%)
     windowsTaskbar?.setProgress(0.33);
-    emitProcessingProgress(24, 'analyzing');
+    emitProcessingProgress(33, 'analyzing');
 
     // The report AI runs after frame extraction (see below) so it can see the frames:
     // a rule-based document is saved first and stays the safety net.
@@ -1452,19 +1454,13 @@ async function stopSession(reason?: string): Promise<{
 
     if (audioArtifact || recordingArtifact) {
       const postProcessStartedAt = Date.now();
-      emitProcessingProgress(74, 'transcribing');
+      emitProcessingProgress(74, 'analyzing');
       try {
         postProcessResult = await postProcessor.process({
           videoPath: recordingArtifact?.path ?? '',
-          audioPath: audioArtifact?.path ?? '',
           sessionDir: saveResult.sessionDir,
           aiMomentHints: frameMomentHints,
-          transcriptSegments:
-            providedTranscriptSegments.length > 0
-              ? providedTranscriptSegments
-              : undefined,
-          // Whisper or a provider already transcribed this audio at stop: don't run Whisper again.
-          preferProvidedSegments: Boolean(session.metadata.transcriptionSource),
+          transcriptSegments: providedTranscriptSegments,
           onProgress: (progress: PostProcessProgress) => {
             const bounded = Math.max(0, Math.min(100, progress.percent));
             // Map pipeline-local progress into the global stop-session range.
@@ -1758,6 +1754,11 @@ async function stopSession(reason?: string): Promise<{
       showErrorNotification(
         'Transcription Provider Failed',
         `${providerFailure.providerName}: ${providerFailure.message}. Local Whisper transcribed the narration instead.`,
+      );
+    } else if (session.metadata.transcriptionSkippedSeconds) {
+      showErrorNotification(
+        'Part of the narration is missing',
+        `Local Whisper could not transcribe ${Math.round(session.metadata.transcriptionSkippedSeconds)} s of it. The audio is saved: you can transcribe the session again.`,
       );
     } else if (aiFallbackReason) {
       showErrorNotification(

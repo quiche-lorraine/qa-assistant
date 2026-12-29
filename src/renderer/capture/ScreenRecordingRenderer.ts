@@ -342,7 +342,12 @@ export class ScreenRecordingRenderer {
 
       let recorder: MediaRecorder;
       try {
-        recorder = new MediaRecorder(composedStream, { mimeType, videoBitsPerSecond: 5_000_000 });
+        recorder = new MediaRecorder(composedStream, {
+          mimeType,
+          videoBitsPerSecond: 5_000_000,
+          // Frames are later extracted by seeking to the previous keyframe.
+          videoKeyFrameIntervalDuration: 5_000,
+        } as MediaRecorderOptions);
       } catch (error) {
         // MediaRecorder construction failed — clean up the main-process artifact and stream.
         this.cleanupStream();

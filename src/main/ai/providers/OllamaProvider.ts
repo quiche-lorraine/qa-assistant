@@ -32,6 +32,8 @@ export class OllamaProviderError extends Error {
 export interface OllamaProviderDependencies {
   fetchFn: typeof fetch;
   timeoutMs: number;
+  /** Writing the report: a local model may first load, then runs on this machine. */
+  analysisTimeoutMs: number;
 }
 
 function buildPrompt(session: Session): string {
@@ -73,6 +75,8 @@ export class OllamaProvider implements AnalysisProviderAdapter {
     this.dependencies = {
       fetchFn: fetch,
       timeoutMs: 5_000,
+      // fetch itself gives up on an answer that has not started after 5 minutes.
+      analysisTimeoutMs: 5 * 60_000,
       ...dependencies,
     };
   }
@@ -143,7 +147,7 @@ export class OllamaProvider implements AnalysisProviderAdapter {
         ...(images.length > 0 ? { images } : {}),
       }],
       options: { temperature: 0.2 },
-    });
+    }, this.dependencies.analysisTimeoutMs);
     const content = (response as { message?: { content?: unknown } }).message?.content;
     if (typeof content !== 'string') {
       throw new OllamaProviderError('Ollama returned invalid structured output.', 'INVALID_OUTPUT');
@@ -163,7 +167,7 @@ export class OllamaProvider implements AnalysisProviderAdapter {
     });
   }
 
-  private post(path: string, body: unknown): Promise<unknown> {
+  private post(path: string, body: unknown, timeoutMs = this.dependencies.timeoutMs): Promise<unknown> {
     return fetchBoundedJson(`${OLLAMA_ORIGIN}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -171,7 +175,7 @@ export class OllamaProvider implements AnalysisProviderAdapter {
     }, {
       fetchFn: this.dependencies.fetchFn,
       allowedOrigin: OLLAMA_ORIGIN,
-      timeoutMs: this.dependencies.timeoutMs,
+      timeoutMs,
       maxResponseBytes: 1024 * 1024,
     });
   }

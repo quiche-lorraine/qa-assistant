@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { whisperService } from '../../src/main/transcription/WhisperService';
 import {
   recoverTranscript,
+  recoverWithWhisper,
   type RecoveryAudioData,
   type RecoveryAttempt,
   type SelectedTranscriptionProvider,
@@ -56,6 +58,7 @@ function dependencies(
     resolveProvider: async () => null,
     recoverWithProvider: async () => ({ events: [], outcome: 'provider-error' }),
     recoverWithWhisper: async () => ({ events: [], outcome: 'provider-error' }),
+    decodeAudio: async () => new Float32Array(16),
     isLocalModelAvailable: () => false,
     ...overrides,
   };
@@ -367,5 +370,38 @@ describe('transcription service chain', () => {
     expect(resolveProvidersAfterWhisper).not.toHaveBeenCalled();
     expect(recoverWithProvider).not.toHaveBeenCalled();
     expect(result.failure?.code).toBe('no-speech');
+  });
+});
+
+describe('recoverWithWhisper', () => {
+  const chunkOf = (seconds: number): Float32Array => new Float32Array(16_000 * seconds);
+  const segment = (startTime: number) => [{ text: `at ${startTime}`, startTime, endTime: startTime + 1, confidence: 0.9 }];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('skips a chunk that keeps failing, without transcribing the others again', async () => {
+    const transcribe = vi.spyOn(whisperService, 'transcribeSamples').mockImplementation(async (_samples, start) => {
+      if (start === 30) throw new Error('out of memory');
+      return segment(start) as never;
+    });
+    const onProgress = vi.fn();
+    const result = await recoverWithWhisper(chunkOf(75), 0, 2, onProgress);
+
+    expect(result.events.map((event) => event.timestamp)).toEqual([0, 60]);
+    expect(result).toMatchObject({ outcome: 'success', skippedSeconds: 30 });
+    expect(transcribe.mock.calls.map(([, start]) => start)).toEqual([0, 30, 30, 60]);
+    expect(onProgress).toHaveBeenLastCalledWith(1);
+  });
+
+  it('gives up when no chunk works, and does not repeat a silent recording', async () => {
+    const transcribe = vi.spyOn(whisperService, 'transcribeSamples').mockRejectedValue(new Error('bad model'));
+    expect(await recoverWithWhisper(chunkOf(300), 0, 1)).toMatchObject({ outcome: 'provider-error', error: 'bad model' });
+    expect(transcribe).toHaveBeenCalledTimes(3);
+
+    transcribe.mockReset().mockResolvedValue([]);
+    expect(await recoverWithWhisper(chunkOf(60), 0, 2)).toEqual({ events: [], outcome: 'no-speech' });
+    expect(transcribe).toHaveBeenCalledTimes(2);
   });
 });

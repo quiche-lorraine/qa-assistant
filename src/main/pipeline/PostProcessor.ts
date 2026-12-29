@@ -2,10 +2,11 @@
  * PostProcessor.ts - Post-Recording Pipeline Orchestrator
  *
  * Runs the full post-processing pipeline after a recording session stops:
- *   1. Transcribe audio via WhisperService batch mode
- *   2. Analyze transcript to find key moments (heuristic-based)
- *   3. Extract video frames at those timestamps via ffmpeg
- *   4. Return combined result for markdown report generation
+ *   1. Analyze the transcript to find key moments (heuristic-based)
+ *   2. Extract video frames at those timestamps via ffmpeg
+ *   3. Return combined result for markdown report generation
+ *
+ * The transcript comes from SessionController.stop(), which already tried every engine.
  *
  * Designed to degrade gracefully: if frame extraction fails (e.g. ffmpeg
  * not installed), the pipeline still returns a transcript-only result.
@@ -13,7 +14,6 @@
  * Part of the post-processing pipeline that runs after recording stops.
  */
 
-import { whisperService } from '../transcription/WhisperService';
 import { TranscriptAnalyzer, transcriptAnalyzer } from './TranscriptAnalyzer';
 import { FrameExtractor, frameExtractor } from './FrameExtractor';
 import type { KeyMoment } from './TranscriptAnalyzer';
@@ -55,18 +55,10 @@ export interface PostProcessProgress {
 
 export interface PostProcessOptions {
   videoPath: string;
-  audioPath: string;
   sessionDir: string;
   transcriptSegments?: TranscriptSegment[];
   aiMomentHints?: KeyMoment[];
   onProgress?: (progress: PostProcessProgress) => void;
-  /** Whisper model file for this run; the default model is used when omitted. */
-  whisperModelPath?: string;
-  /**
-   * Keep the provided segments instead of transcribing the audio again with
-   * local Whisper (set when a chosen provider already transcribed it).
-   */
-  preferProvidedSegments?: boolean;
 }
 
 // ============================================================================
@@ -92,8 +84,7 @@ export class PostProcessor {
    * @returns Combined result with transcript, frames, and report path
    */
   async process(options: PostProcessOptions): Promise<PostProcessResult> {
-    const { videoPath, audioPath, sessionDir, transcriptSegments, aiMomentHints, onProgress } = options;
-    const whisperRunOptions = options.whisperModelPath ? { modelPath: options.whisperModelPath } : {};
+    const { videoPath, sessionDir, transcriptSegments, aiMomentHints, onProgress } = options;
 
     const emitProgress = (progress: PostProcessProgress): void => {
       if (onProgress) {
@@ -101,17 +92,7 @@ export class PostProcessor {
       }
     };
 
-    // -----------------------------------------------------------------------
-    // Step 1: Transcribe audio (0-40%)
-    // -----------------------------------------------------------------------
-    emitProgress({
-      step: 'transcribing',
-      percent: 0,
-      message: 'Transcribing audio...',
-    });
-
-    let segments: TranscriptSegment[] = [];
-    const providedSegments = (transcriptSegments || [])
+    const segments: TranscriptSegment[] = (transcriptSegments || [])
       .map((segment) => ({
         text: segment.text?.trim() || '',
         startTime: Number.isFinite(segment.startTime) ? Math.max(0, segment.startTime) : 0,
@@ -120,106 +101,13 @@ export class PostProcessor {
           : (Number.isFinite(segment.startTime) ? Math.max(0, segment.startTime) + 1.5 : 1.5),
         confidence: Number.isFinite(segment.confidence) ? segment.confidence : 0.8,
       }))
-      .filter((segment) => segment.text.length > 0);
-
-    // Strategy: prefer Whisper file-based transcription when available because
-    // it produces higher quality output than the live-streamed segments captured
-    // during recording. Fall back to pre-provided segments only when Whisper is
-    // unavailable or fails.
-    const keepProvided = options.preferProvidedSegments === true && providedSegments.length > 0;
-    const whisperAvailable = !keepProvided && audioPath && whisperService.isModelAvailable();
-
-    if (whisperAvailable) {
-      this.log(
-        `Whisper model available, attempting file-based transcription` +
-        (providedSegments.length > 0
-          ? ` (${providedSegments.length} pre-provided segments available as fallback)`
-          : '')
-      );
-      try {
-        emitProgress({
-          step: 'transcribing',
-          percent: 5,
-          message: 'Loading Whisper model...',
-        });
-
-        const whisperResults = await whisperService.transcribeFile(audioPath, undefined, whisperRunOptions);
-
-        segments = whisperResults.map((result) => ({
-          text: result.text,
-          startTime: result.startTime,
-          endTime: result.endTime,
-          confidence: result.confidence,
-        }));
-
-        if (segments.length > 0) {
-          emitProgress({
-            step: 'transcribing',
-            percent: 40,
-            message: `Whisper transcription complete: ${segments.length} segments`,
-          });
-          this.log(`Whisper file transcription complete: ${segments.length} segments`);
-        } else {
-          this.log('Whisper returned 0 segments, will try pre-provided segments as fallback');
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.log(`Whisper file transcription failed: ${message}`);
-        // Fall through to use pre-provided segments below
-      }
-    } else {
-      this.log(
-        `Whisper file transcription skipped: ${
-          keepProvided
-            ? 'transcript already provided by the selected provider'
-            : !audioPath ? 'no audio file path' : 'model not available'
-        }`
-      );
-    }
-
-    // Fall back to pre-provided segments if Whisper did not produce results
-    if (segments.length === 0 && providedSegments.length > 0) {
-      segments = providedSegments.sort((a, b) => a.startTime - b.startTime);
-      emitProgress({
-        step: 'transcribing',
-        percent: 40,
-        message: `Using captured transcript (${segments.length} segments)`,
-      });
-      this.log(`Using pre-provided transcript segments as fallback: ${segments.length}`);
-    }
-
-    // If neither Whisper nor pre-provided segments produced anything, and we
-    // have an audio path but Whisper was not available, attempt Whisper anyway
-    // as a last resort (it will throw if the model truly cannot load).
-    if (segments.length === 0 && audioPath && !whisperAvailable && !keepProvided) {
-      try {
-        emitProgress({
-          step: 'transcribing',
-          percent: 5,
-          message: 'Attempting transcription...',
-        });
-
-        const whisperResults = await whisperService.transcribeFile(audioPath, undefined, whisperRunOptions);
-        segments = whisperResults.map((result) => ({
-          text: result.text,
-          startTime: result.startTime,
-          endTime: result.endTime,
-          confidence: result.confidence,
-        }));
-
-        if (segments.length > 0) {
-          emitProgress({
-            step: 'transcribing',
-            percent: 40,
-            message: `Transcription complete: ${segments.length} segments`,
-          });
-          this.log(`Whisper last-resort transcription complete: ${segments.length} segments`);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.log(`Whisper last-resort transcription failed: ${message}`);
-      }
-    }
+      .filter((segment) => segment.text.length > 0)
+      .sort((a, b) => a.startTime - b.startTime);
+    emitProgress({
+      step: 'transcribing',
+      percent: 40,
+      message: `Using captured transcript (${segments.length} segments)`,
+    });
 
     const hasVideoMomentHints = Boolean(videoPath) && Boolean(aiMomentHints?.length);
     if (segments.length === 0 && !hasVideoMomentHints) {

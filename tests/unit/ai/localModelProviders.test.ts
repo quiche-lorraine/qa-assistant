@@ -161,6 +161,23 @@ describe('OllamaProvider', () => {
     ]);
   });
 
+  it('waits longer for the report than for the status requests', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      await new Promise((resolve, reject) => {
+        setTimeout(resolve, 60);
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+      return jsonResponse(String(input).endsWith('/api/chat')
+        ? { message: { content: JSON.stringify(validAnalysis) } }
+        : {});
+    }) as unknown as typeof fetch;
+    const provider = new OllamaProvider({ fetchFn, timeoutMs: 10 });
+
+    await expect(provider.analyze(sessionFixture, 'llama3')).resolves.toMatchObject({
+      summary: 'One local issue found.',
+    });
+  });
+
   it('reports unavailable servers and requires a selected model', async () => {
     const provider = new OllamaProvider({
       fetchFn: vi.fn(async () => { throw new Error('ECONNREFUSED'); }) as unknown as typeof fetch,

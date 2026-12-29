@@ -47,11 +47,11 @@ export interface FrameExtractionResult {
 /** Default maximum number of frames to extract */
 const DEFAULT_MAX_FRAMES = 20;
 
-/** Timeout for decode-accurate frame extraction */
-const FFMPEG_ACCURATE_FRAME_TIMEOUT_MS = 20_000;
+/** Timeout for a frame reached by seeking */
+const FFMPEG_SEEK_FRAME_TIMEOUT_MS = 20_000;
 
-/** Timeout for fast-seek fallback extraction */
-const FFMPEG_FAST_FRAME_TIMEOUT_MS = 10_000;
+/** Timeout for the fallback, which decodes the video from its start */
+const FFMPEG_DECODE_FRAME_TIMEOUT_MS = 60_000;
 
 /** Timeout for ffmpeg version check (5 seconds) */
 const FFMPEG_CHECK_TIMEOUT_MS = 5_000;
@@ -250,62 +250,31 @@ export class FrameExtractor {
     timestamp: number,
     outputPath: string
   ): Promise<void> {
-    // Prefer decode-accurate extraction (-ss after -i) to avoid VP8/VP9
-    // keyframe seek artifacts. Fall back to fast seek if needed.
+    // Seeking lands on the previous keyframe and decodes from there: same frame as decoding
+    // the whole video, whose cost grows with the timestamp (10 s per frame after 10 minutes).
     try {
-      await this.extractSingleFrameAccurate(videoPath, timestamp, outputPath);
-      return;
-    } catch (accurateError) {
+      await this.runFrameCommand(['-ss', String(timestamp), '-i', videoPath], outputPath, FFMPEG_SEEK_FRAME_TIMEOUT_MS);
+      if ((await statFile(outputPath).catch(() => null))?.size) return;
+    } catch (seekError) {
       this.log(
-        `Accurate extraction failed at ${timestamp.toFixed(2)}s, retrying fast seek: ${
-          accurateError instanceof Error ? accurateError.message : String(accurateError)
+        `Seek extraction failed at ${timestamp.toFixed(2)}s, decoding from the start: ${
+          seekError instanceof Error ? seekError.message : String(seekError)
         }`
       );
     }
 
-    await this.extractSingleFrameFast(videoPath, timestamp, outputPath);
+    await this.runFrameCommand(['-i', videoPath, '-ss', String(timestamp)], outputPath, FFMPEG_DECODE_FRAME_TIMEOUT_MS);
   }
 
-  private async extractSingleFrameAccurate(
-    videoPath: string,
-    timestamp: number,
-    outputPath: string
-  ): Promise<void> {
-    const args = [
-      '-i', videoPath,
-      '-ss', String(timestamp),
+  private async runFrameCommand(inputArgs: string[], outputPath: string, timeout: number): Promise<void> {
+    await execFile(this.ffmpegPath, [
+      ...inputArgs,
       '-frames:v', '1',
       '-vf', 'format=rgb24',
       '-q:v', '2',
       '-y',
       outputPath,
-    ];
-
-    await execFile(this.ffmpegPath, args, {
-      timeout: FFMPEG_ACCURATE_FRAME_TIMEOUT_MS,
-      env: SAFE_CHILD_ENV,
-    });
-  }
-
-  private async extractSingleFrameFast(
-    videoPath: string,
-    timestamp: number,
-    outputPath: string
-  ): Promise<void> {
-    const args = [
-      '-ss', String(timestamp),
-      '-i', videoPath,
-      '-frames:v', '1',
-      '-vf', 'format=rgb24',
-      '-q:v', '2',
-      '-y', // overwrite output file if it exists
-      outputPath,
-    ];
-
-    await execFile(this.ffmpegPath, args, {
-      timeout: FFMPEG_FAST_FRAME_TIMEOUT_MS,
-      env: SAFE_CHILD_ENV,
-    });
+    ], { timeout, env: SAFE_CHILD_ENV });
   }
 
   /**

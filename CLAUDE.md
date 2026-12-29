@@ -59,7 +59,7 @@ src/
 │   │   ├── FileManager.ts        # Session file management
 │   │   └── sessionAdapter.ts     # Type conversion utilities
 │   ├── pipeline/           # Post-processing pipeline
-│   │   ├── PostProcessor.ts      # Pipeline orchestrator (transcribe -> analyze -> extract -> generate)
+│   │   ├── PostProcessor.ts      # Pipeline orchestrator (analyze -> extract frames)
 │   │   ├── TranscriptAnalyzer.ts # Heuristic key-moment detection
 │   │   └── FrameExtractor.ts     # ffmpeg-based video frame extraction
 │   ├── platform/           # Platform-specific code (Windows taskbar)

@@ -46,8 +46,8 @@ export const STATE_TIMEOUTS: Record<SessionState, number | null> = {
   starting: 5_000,         // 5 seconds to initialize
   recording: 30 * 60_000,  // 30 minutes max recording
   stopping: 3_000,         // 3 seconds to stop services
-  processing: 5 * 60_000,  // 5 minutes for post-processing pipeline
-  complete: 5 * 60_000,    // 5 minutes for post-processing to finish
+  processing: 5 * 60_000,  // 5 minutes without a sign of life from the transcription
+  complete: 15 * 60_000,   // 15 minutes for frames and the report AI to finish
   error: 5_000,            // 5 seconds to show error
 } as const;
 
@@ -556,7 +556,7 @@ export class SessionController {
    * Stop the current session and run the post-processing pipeline.
    * Transitions: recording -> stopping -> processing -> complete
    */
-  async stop(): Promise<Session | null> {
+  async stop(onTranscriptionProgress?: (fraction: number) => void): Promise<Session | null> {
     if (this.state !== 'recording') {
       console.warn(`[SessionController] Cannot stop from state: ${this.state}`);
       return null;
@@ -600,20 +600,21 @@ export class SessionController {
       await new Promise<void>((resolve) => setTimeout(resolve, e2eProcessingDelayMs));
     }
 
-    // NOTE: The full PostProcessor pipeline (transcribe -> analyze -> extract frames)
-    // is NOT run here because recordingPath and audioPath are not yet available on
-    // session.metadata at this point. Those paths are set later in stopSession()
-    // (src/main/index.ts) after the recording and audio files are finalized and
-    // written to disk. The real PostProcessor call happens there with the actual
-    // file paths. Here we only attempt transcript recovery from the in-memory
-    // captured audio buffer as a fallback for when stop() is called directly
-    // (e.g., by the watchdog timer) without going through stopSession().
-    await this.withTimeout(
-      this.recoverTranscriptFromCapturedAudio(),
-      Math.floor(STATE_TIMEOUTS.processing! * 0.8),
-      undefined,
-      'recoverTranscriptFromCapturedAudio'
-    );
+    // The only transcription of the session: frames and the report build on it. Every
+    // request and chunk has its own timeout, so a long session may take long: keep the
+    // watchdog quiet meanwhile.
+    const keepAlive = setInterval(() => { this.stateEnteredAt = Date.now(); }, 30_000);
+    try {
+      await this.recoverTranscriptFromCapturedAudio(onTranscriptionProgress);
+    } catch (error) {
+      console.error('[SessionController] Transcription failed:', error);
+      this.session.metadata.transcriptionFailure = {
+        code: 'whisper-failed',
+        message: `Transcription failed: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    } finally {
+      clearInterval(keepAlive);
+    }
 
     // Set end time
     this.session.endTime = Date.now();
@@ -1024,7 +1025,7 @@ export class SessionController {
    * Run a post-session transcription recovery pass when live transcription produced no final output.
    * Delegates to TranscriptionRecoveryService for the actual recovery strategies.
    */
-  private async recoverTranscriptFromCapturedAudio(): Promise<void> {
+  private async recoverTranscriptFromCapturedAudio(onProgress?: (fraction: number) => void): Promise<void> {
     if (!this.session) {
       return;
     }
@@ -1040,7 +1041,7 @@ export class SessionController {
     const recovery = await recoverTranscript(sessionStartSec, {
       capturedAudioAsset: this.audioCaptureService.getCapturedAudioAsset(),
       capturedAudioBuffer: this.audioCaptureService.getCapturedAudioBuffer(),
-    });
+    }, {}, onProgress);
     const recoveredEvents = recovery.events;
 
     if (recovery.providerFailure) {
@@ -1053,6 +1054,9 @@ export class SessionController {
       delete this.session.metadata.transcriptionFailure;
       if (recovery.source) {
         this.session.metadata.transcriptionSource = recovery.source;
+      }
+      if (recovery.skippedSeconds) {
+        this.session.metadata.transcriptionSkippedSeconds = recovery.skippedSeconds;
       }
       this.session.transcriptBuffer.push(...recoveredEvents);
       this.session.transcriptBuffer.sort((a, b) => a.timestamp - b.timestamp);
