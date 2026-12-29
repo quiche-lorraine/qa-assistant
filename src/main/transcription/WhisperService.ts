@@ -532,7 +532,7 @@ export class WhisperService extends EventEmitter {
    * Load an audio file and return Float32Array samples at 16kHz mono.
    * WAV files are parsed directly; other formats are converted via ffmpeg.
    */
-  private async loadAudioAsSamples(audioPath: string): Promise<Float32Array> {
+  async loadAudioAsSamples(audioPath: string): Promise<Float32Array> {
     const ext = audioPath.toLowerCase().split('.').pop() ?? '';
 
     if (ext === 'wav') {

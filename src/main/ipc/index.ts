@@ -22,7 +22,6 @@ export {
   getScreenRecordingSnapshot,
   deleteFinalizedRecording,
   getActiveScreenRecordings,
-  getFinalizedScreenRecordings,
   getMarkedIssueArtifactStore,
   recordingsTempDir,
 } from './captureHandlers';

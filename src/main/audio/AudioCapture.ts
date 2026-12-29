@@ -14,13 +14,12 @@
 
 import { ipcMain, systemPreferences, BrowserWindow } from 'electron';
 import { EventEmitter } from 'events';
-import { writeFile, unlink, mkdir } from 'fs/promises';
-import { existsSync } from 'fs';
-import { join, dirname } from 'path';
+import { appendFile, writeFile, rm, mkdir } from 'fs/promises';
+import { dirname } from 'path';
 import { app } from 'electron';
 import { errorHandler } from '../ErrorHandler';
 import { IPC_CHANNELS } from '../../shared/types';
-import { extensionFromMimeType, encodeFloat32Wav } from './audioUtils';
+import { extensionFromMimeType, encodeFloat32Wav, CAPTURE_SAMPLE_RATE, RAW_PCM_EXTENSION } from './audioUtils';
 import { isElectronTestHarnessAllowed } from '../e2e/ElectronTestHarness';
 
 // ============================================================================
@@ -52,7 +51,6 @@ export interface AudioCaptureConfig {
   chunkDurationMs: number;
   vadThreshold: number;
   vadSilenceMs: number;
-  recoveryBufferMinutes: number;
 }
 
 export interface AudioCaptureService {
@@ -61,7 +59,10 @@ export interface AudioCaptureService {
   getDevices(): Promise<AudioDevice[]>;
   setDevice(deviceId: string | null): void;
   setPaused(paused: boolean): void;
-  start(): Promise<void>;
+  /** `recoveryBasePath`, without extension: where the audio is also written while capturing. */
+  start(recoveryBasePath?: string): Promise<void>;
+  flushRecoveryFile(): Promise<void>;
+  hasCapturedAudio(): boolean;
   stop(): Promise<void>;
   getAudioLevel(): number;
   isCapturing(): boolean;
@@ -71,7 +72,7 @@ export interface AudioCaptureService {
     filePathBase: string
   ): Promise<{ path: string; bytesWritten: number; durationMs: number; mimeType: string } | null>;
   exportCapturedAudioWav(filePath: string): Promise<{ bytesWritten: number; durationMs: number } | null>;
-  clearCapturedAudio(): void;
+  clearCapturedAudio(options?: { keepRecoveryFile?: boolean }): void;
 
   // Event handlers
   onAudioChunk: (callback: (chunk: AudioChunk) => void) => () => void;
@@ -104,13 +105,14 @@ export const AUDIO_IPC_CHANNELS = {
 // ============================================================================
 
 const DEFAULT_CONFIG: AudioCaptureConfig = {
-  sampleRate: 16000,
+  sampleRate: CAPTURE_SAMPLE_RATE,
   channels: 1, // Mono
   chunkDurationMs: 250,
   vadThreshold: 0.01, // RMS threshold for voice detection
   vadSilenceMs: 600, // Consecutive silence before marking inactive
-  recoveryBufferMinutes: 5, // Rotate buffer files every 5 minutes
 };
+
+const RECOVERY_FLUSH_INTERVAL_MS = 2_000;
 
 // ============================================================================
 // AudioCaptureService Implementation
@@ -130,11 +132,11 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
   private silenceStartTime: number = 0;
   private mainWindow: BrowserWindow | null = null;
 
-  // Recovery buffer management
-  private recoveryBufferPath: string;
-  private currentBufferFile: string | null = null;
-  private bufferStartTime: number = 0;
-  private recoveryChunks: Buffer[] = [];
+  // On-disk copy of the running session's audio
+  private recoveryBasePath: string | null = null;
+  private recoveryFiles = new Set<string>();
+  private pendingRecoveryChunks: { encoded: Buffer[]; pcm: Buffer[] } = { encoded: [], pcm: [] };
+  private recoveryWrites: Promise<void> = Promise.resolve();
   private recoveryInterval: NodeJS.Timeout | null = null;
 
   // Full-session audio capture (used for post-session transcription + retry workflows)
@@ -156,7 +158,6 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
   constructor(config: Partial<AudioCaptureConfig> = {}) {
     super();
     this.config = { ...DEFAULT_CONFIG, ...config };
-    this.recoveryBufferPath = join(app.getPath('temp'), 'markuprx-audio');
     this.setupIPCHandlers();
   }
 
@@ -292,7 +293,7 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
   /**
    * Start audio capture
    */
-  async start(): Promise<void> {
+  async start(recoveryBasePath?: string): Promise<void> {
     if (this.capturing) {
       errorHandler.log('info', 'Audio capture already in progress', {
         component: 'AudioCapture',
@@ -351,7 +352,7 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
         this.encodedAudioDurationMs = 0;
         this.encodedAudioMimeType = null;
         this.sessionAudioCapWarningLogged = false;
-        this.startRecoveryBuffer();
+        this.startRecoveryFile(recoveryBasePath);
         console.log('[AudioCapture] Capture started');
         resolve();
       };
@@ -496,10 +497,21 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
     };
   }
 
+  hasCapturedAudio(): boolean {
+    return this.encodedAudioBytes > 0 || this.sessionAudioBytes > 0;
+  }
+
   /**
-   * Clear in-memory session audio data.
+   * Clear in-memory session audio data, and its copy on disk unless it is kept for recovery.
    */
-  clearCapturedAudio(): void {
+  clearCapturedAudio({ keepRecoveryFile = false }: { keepRecoveryFile?: boolean } = {}): void {
+    if (!keepRecoveryFile) {
+      const files = [...this.recoveryFiles];
+      this.recoveryBasePath = null;
+      this.recoveryFiles = new Set();
+      void this.recoveryWrites.then(() => Promise.all(files.map((file) => rm(file, { force: true }))))
+        .catch((error) => console.warn('[AudioCapture] Failed to delete the recovery file:', error));
+    }
     this.sessionAudioChunks = [];
     this.sessionAudioBytes = 0;
     this.sessionAudioDurationMs = 0;
@@ -561,7 +573,7 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
 
       if (this.capturing) {
         this.capturing = false;
-        this.stopRecoveryBuffer();
+        this.stopRecoveryFile();
         const stopError = new Error('Audio capture stopped unexpectedly');
         errorHandler.handleAudioError(stopError, {
           component: 'AudioCapture',
@@ -586,7 +598,7 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
 
     this.stopRequested = false;
     this.capturing = false;
-    this.stopRecoveryBuffer();
+    this.stopRecoveryFile();
 
     this.voiceActive = false;
     this.currentAudioLevel = 0;
@@ -658,7 +670,7 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
       };
 
       // Add to recovery/session buffers
-      this.recoveryChunks.push(buffer);
+      this.pendingRecoveryChunks.pcm.push(buffer);
       this.sessionAudioChunks.push(buffer);
       this.sessionAudioBytes += buffer.byteLength;
       this.sessionAudioDurationMs += Math.max(0, data.duration || this.config.chunkDurationMs);
@@ -680,7 +692,7 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
     this.encodedAudioBytes += encodedBuffer.byteLength;
     this.encodedAudioDurationMs += Math.max(0, data.duration || this.config.chunkDurationMs);
     this.encodedAudioMimeType = data.mimeType || this.encodedAudioMimeType || 'audio/webm';
-    this.recoveryChunks.push(encodedBuffer);
+    this.pendingRecoveryChunks.encoded.push(encodedBuffer);
 
     // Enforce memory cap on encoded chunks as well
     this.enforceSessionAudioCap();
@@ -788,181 +800,45 @@ class AudioCaptureServiceImpl extends EventEmitter implements AudioCaptureServic
   }
 
   // ==========================================================================
-  // Recovery Buffer Management
+  // Recovery File
   // ==========================================================================
 
-  /**
-   * Start the recovery buffer system
-   * Writes audio to temp files for network failure recovery
-   */
-  private async startRecoveryBuffer(): Promise<void> {
-    // Ensure recovery directory exists
-    if (!existsSync(this.recoveryBufferPath)) {
-      await mkdir(this.recoveryBufferPath, { recursive: true });
-    }
-
-    this.bufferStartTime = Date.now();
-    this.recoveryChunks = [];
-    this.currentBufferFile = this.generateBufferFilename();
-
-    // Rotate buffer every recoveryBufferMinutes
-    this.recoveryInterval = setInterval(
-      () => this.rotateRecoveryBuffer(),
-      this.config.recoveryBufferMinutes * 60 * 1000
+  /** Appends the running session's audio to disk every few seconds, so a crash or a quit keeps the voice. */
+  private startRecoveryFile(basePath: string | undefined): void {
+    this.pendingRecoveryChunks = { encoded: [], pcm: [] };
+    this.recoveryFiles = new Set();
+    this.recoveryBasePath = basePath ?? null;
+    if (!basePath) return;
+    this.recoveryWrites = mkdir(dirname(basePath), { recursive: true }).then(
+      () => undefined,
+      (error) => console.error('[AudioCapture] Failed to create the recovery folder:', error),
     );
-
-    console.log('[AudioCapture] Recovery buffer started');
+    this.recoveryInterval = setInterval(() => void this.flushRecoveryFile(), RECOVERY_FLUSH_INTERVAL_MS);
   }
 
-  /**
-   * Stop the recovery buffer system
-   */
-  private stopRecoveryBuffer(): void {
+  private stopRecoveryFile(): void {
     if (this.recoveryInterval) {
       clearInterval(this.recoveryInterval);
       this.recoveryInterval = null;
     }
-
-    // Write remaining chunks
-    if (this.recoveryChunks.length > 0) {
-      this.writeRecoveryBuffer().catch((err) => {
-        console.error('[AudioCapture] Failed to write final recovery buffer:', err);
-      });
-    }
-
-    this.recoveryChunks = [];
-    console.log('[AudioCapture] Recovery buffer stopped');
+    void this.flushRecoveryFile();
   }
 
-  /**
-   * Rotate the recovery buffer - write current and start new
-   */
-  private async rotateRecoveryBuffer(): Promise<void> {
-    await this.writeRecoveryBuffer();
+  /** Resolves once everything captured so far is on disk. Raw PCM is only written when nothing is encoded. */
+  flushRecoveryFile(): Promise<void> {
+    const { encoded, pcm } = this.pendingRecoveryChunks;
+    this.pendingRecoveryChunks = { encoded: [], pcm: [] };
+    const isEncoded = this.encodedAudioBytes > 0;
+    const chunks = isEncoded ? encoded : pcm;
+    if (!this.recoveryBasePath || chunks.length === 0) return this.recoveryWrites;
 
-    // Clean up old buffer files (keep last 2)
-    await this.cleanOldBuffers();
-
-    // Start new buffer
-    this.bufferStartTime = Date.now();
-    this.recoveryChunks = [];
-    this.currentBufferFile = this.generateBufferFilename();
-  }
-
-  /**
-   * Write current recovery buffer to disk
-   */
-  private async writeRecoveryBuffer(): Promise<void> {
-    if (this.recoveryChunks.length === 0 || !this.currentBufferFile) {
-      return;
-    }
-
-    try {
-      const combined = Buffer.concat(this.recoveryChunks);
-      await writeFile(this.currentBufferFile, combined);
-      console.log(
-        `[AudioCapture] Recovery buffer written: ${this.currentBufferFile} (${combined.length} bytes)`
-      );
-    } catch (error) {
-      console.error('[AudioCapture] Failed to write recovery buffer:', error);
-    }
-  }
-
-  /**
-   * Generate a unique buffer filename
-   */
-  private generateBufferFilename(): string {
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    return join(this.recoveryBufferPath, `audio-${timestamp}.raw`);
-  }
-
-  /**
-   * Clean up old recovery buffer files
-   */
-  private async cleanOldBuffers(): Promise<void> {
-    try {
-      const { readdir, stat } = await import('fs/promises');
-      const files = await readdir(this.recoveryBufferPath);
-
-      const bufferFiles = await Promise.all(
-        files
-          .filter((f) => f.startsWith('audio-') && f.endsWith('.raw'))
-          .map(async (f) => {
-            const path = join(this.recoveryBufferPath, f);
-            const stats = await stat(path);
-            return { path, mtime: stats.mtime.getTime() };
-          })
-      );
-
-      // Sort by modification time, newest first
-      bufferFiles.sort((a, b) => b.mtime - a.mtime);
-
-      // Delete all but the 2 most recent
-      for (let i = 2; i < bufferFiles.length; i++) {
-        await unlink(bufferFiles[i].path);
-        console.log(`[AudioCapture] Deleted old buffer: ${bufferFiles[i].path}`);
-      }
-    } catch (error) {
-      console.error('[AudioCapture] Failed to clean old buffers:', error);
-    }
-  }
-
-  /**
-   * Get recovery buffers for replay after network failure
-   * Returns buffers from the last N minutes
-   */
-  async getRecoveryBuffers(lastMinutes: number = 5): Promise<Buffer[]> {
-    const buffers: Buffer[] = [];
-    const cutoff = Date.now() - lastMinutes * 60 * 1000;
-
-    try {
-      const { readdir, stat, readFile } = await import('fs/promises');
-      const files = await readdir(this.recoveryBufferPath);
-
-      for (const file of files) {
-        if (!file.startsWith('audio-') || !file.endsWith('.raw')) continue;
-
-        const path = join(this.recoveryBufferPath, file);
-        const stats = await stat(path);
-
-        if (stats.mtime.getTime() > cutoff) {
-          const data = await readFile(path);
-          buffers.push(data);
-        }
-      }
-
-      // Include current in-memory chunks
-      if (this.recoveryChunks.length > 0) {
-        buffers.push(Buffer.concat(this.recoveryChunks));
-      }
-
-      console.log(`[AudioCapture] Retrieved ${buffers.length} recovery buffers`);
-    } catch (error) {
-      console.error('[AudioCapture] Failed to get recovery buffers:', error);
-    }
-
-    return buffers;
-  }
-
-  /**
-   * Clear all recovery buffers
-   */
-  async clearRecoveryBuffers(): Promise<void> {
-    try {
-      const { readdir } = await import('fs/promises');
-      const files = await readdir(this.recoveryBufferPath);
-
-      for (const file of files) {
-        if (file.startsWith('audio-') && file.endsWith('.raw')) {
-          await unlink(join(this.recoveryBufferPath, file));
-        }
-      }
-
-      this.recoveryChunks = [];
-      console.log('[AudioCapture] Recovery buffers cleared');
-    } catch (error) {
-      console.error('[AudioCapture] Failed to clear recovery buffers:', error);
-    }
+    const extension = isEncoded ? extensionFromMimeType(this.encodedAudioMimeType || 'audio/webm') : RAW_PCM_EXTENSION;
+    const path = `${this.recoveryBasePath}${extension}`;
+    this.recoveryFiles.add(path);
+    this.recoveryWrites = this.recoveryWrites
+      .then(() => appendFile(path, Buffer.concat(chunks)))
+      .catch((error) => console.error('[AudioCapture] Failed to write the recovery file:', error));
+    return this.recoveryWrites;
   }
 
   /**

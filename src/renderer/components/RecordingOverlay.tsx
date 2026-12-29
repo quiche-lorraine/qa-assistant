@@ -23,6 +23,8 @@ interface RecordingOverlayProps {
   audioLevel?: number;
   isVoiceActive?: boolean;
   isPaused?: boolean;
+  /** Takes the place of the annotation directions. */
+  warning?: string | null;
   manualShortcut?: string;
   toggleShortcut?: string;
   pauseShortcut?: string;
@@ -112,6 +114,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
   audioLevel = 0,
   isVoiceActive = false,
   isPaused = false,
+  warning = null,
   manualShortcut = 'CommandOrControl+Shift+S',
   toggleShortcut = 'CommandOrControl+Shift+F',
   pauseShortcut = 'CommandOrControl+Shift+P',
@@ -415,21 +418,25 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         </div>
 
         <div
-          aria-label="Annotation directions"
+          role={warning ? 'alert' : undefined}
+          aria-label={warning ? undefined : 'Annotation directions'}
           style={{
             width: '100%',
             padding: '2px 7px',
             borderRadius: 999,
-            background: pendingMarkedIssue ? 'rgba(52, 199, 89, 0.16)' : theme.hintBg,
-            border: `1px solid ${pendingMarkedIssue ? 'rgba(52, 199, 89, 0.34)' : theme.border}`,
-            color: pendingMarkedIssue ? colors.status.success : theme.text,
+            // Same amber in both themes: the light theme's warning colour is too dark for a background.
+            background: warning
+              ? '#fbbf24'
+              : pendingMarkedIssue ? 'rgba(52, 199, 89, 0.16)' : theme.hintBg,
+            border: `1px solid ${pendingMarkedIssue && !warning ? 'rgba(52, 199, 89, 0.34)' : theme.border}`,
+            color: warning ? '#000000' : pendingMarkedIssue ? colors.status.success : theme.text,
             fontSize: 8.5,
             fontWeight: 650,
             textAlign: 'center',
             boxSizing: 'border-box',
           }}
         >
-          {annotationGuidance}
+          {warning ?? annotationGuidance}
         </div>
 
         {/* Shortcut reminders */}

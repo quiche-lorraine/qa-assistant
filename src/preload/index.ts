@@ -127,7 +127,7 @@ const markuprxApi = {
     /**
      * Stop the current recording session
      */
-    stop: (): Promise<{
+    stop: (reason?: string): Promise<{
       success: boolean;
       session?: SessionPayload;
       reportPath?: string;
@@ -136,7 +136,7 @@ const markuprxApi = {
       audioPath?: string;
       error?: string;
     }> => {
-      return ipcRenderer.invoke(IPC_CHANNELS.SESSION_STOP);
+      return ipcRenderer.invoke(IPC_CHANNELS.SESSION_STOP, reason);
     },
 
     /**
@@ -206,6 +206,11 @@ const markuprxApi = {
      * Subscribe to session errors
      */
     onError: createEventSubscriber<{ message: string }>(IPC_CHANNELS.SESSION_ERROR),
+
+    /**
+     * Subscribe to warnings shown while the recording goes on
+     */
+    onWarning: createEventSubscriber<{ message: string }>(IPC_CHANNELS.SESSION_WARNING),
   },
 
   // ===========================================================================

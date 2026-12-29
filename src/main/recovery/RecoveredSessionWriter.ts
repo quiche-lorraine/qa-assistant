@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { CAPTURE_SAMPLE_RATE, encodeFloat32Wav, RAW_PCM_EXTENSION } from '../audio/audioUtils';
 import type { SaveResult, MarkdownDocument } from '../output/FileManager';
 import {
   adaptSessionForReview,
@@ -207,4 +208,45 @@ export async function restoreTempRecording(
   );
   await fs.unlink(tempPath).catch(() => undefined);
   return finalPath;
+}
+
+/** Puts the audio written during a crashed recording into its recovered session folder. */
+export async function restoreTempAudio(
+  recordingsDir: string,
+  sessionId: string,
+  sessionDir: string,
+  markdownPath: string,
+): Promise<string | null> {
+  const files = await fs.readdir(recordingsDir).catch(() => [] as string[]);
+  const names = files.filter((file) => file.startsWith(`${sessionId}-audio.`));
+  // The raw samples only exist when nothing, or not yet anything, was encoded.
+  const name = names.find((file) => path.extname(file) !== RAW_PCM_EXTENSION) ?? names[0];
+  if (!name) return null;
+  const tempPath = path.join(recordingsDir, name);
+  if ((await fs.stat(tempPath)).size === 0) return null;
+
+  const isRaw = path.extname(name) === RAW_PCM_EXTENSION;
+  const finalPath = path.join(sessionDir, `session-audio${isRaw ? '.wav' : path.extname(name)}`);
+  if (isRaw) {
+    const samples = await fs.readFile(tempPath);
+    const wholeSamples = samples.subarray(0, samples.byteLength - (samples.byteLength % 4));
+    await fs.writeFile(finalPath, encodeFloat32Wav(wholeSamples, CAPTURE_SAMPLE_RATE, 1));
+  } else {
+    await fs.copyFile(tempPath, finalPath);
+  }
+  await fs.appendFile(
+    markdownPath,
+    `\n## Session Audio\n- [Open narration audio](./${path.basename(finalPath)})\n`,
+    'utf8',
+  );
+  await Promise.all(names.map((file) => fs.unlink(path.join(recordingsDir, file)).catch(() => undefined)));
+  return finalPath;
+}
+
+/** Deletes the temp video and audio of a session the user chose not to recover. */
+export async function deleteTempCaptures(recordingsDir: string, sessionId: string): Promise<void> {
+  const files = await fs.readdir(recordingsDir).catch(() => [] as string[]);
+  await Promise.all(files
+    .filter((file) => file.startsWith(`${sessionId}.`) || file.startsWith(`${sessionId}-audio.`))
+    .map((file) => fs.rm(path.join(recordingsDir, file), { force: true }).catch(() => undefined)));
 }

@@ -86,6 +86,8 @@ export interface CrashRecoverySettings {
 
 interface CrashRecoveryStoreSchema {
   activeSession: RecoverableSession | null;
+  /** Older unsaved sessions, still to be offered after activeSession. */
+  pendingSessions: RecoverableSession[];
   crashLogs: CrashLog[];
   settings: CrashRecoverySettings;
   lastCleanExit: boolean;
@@ -107,6 +109,7 @@ function getCrashRecoveryStore(): Store<CrashRecoveryStoreSchema> {
       name: 'markuprx-crash-recovery',
       defaults: {
         activeSession: null,
+        pendingSessions: [],
         crashLogs: [],
         settings: DEFAULT_SETTINGS,
         lastCleanExit: true,
@@ -197,7 +200,9 @@ export class CrashRecoveryManager {
    */
   private setupExitHandlers(): void {
     // Clean exit handlers
-    app.on('before-quit', () => {
+    app.on('before-quit', (event) => {
+      // The quit was put on hold to save the running recording; it comes back later.
+      if (event?.defaultPrevented) return;
       this.handleCleanExit();
     });
 
@@ -229,11 +234,6 @@ export class CrashRecoveryManager {
 
     // Stop auto-save
     this.stopAutoSave();
-
-    // Clear active session if no current recording
-    if (!this.currentSession) {
-      getCrashRecoveryStore().delete('activeSession');
-    }
 
     // Mark clean exit
     getCrashRecoveryStore().set('lastCleanExit', true);
@@ -298,8 +298,15 @@ export class CrashRecoveryManager {
       },
     };
 
+    // An unsaved session still waiting for the user must not be replaced by the new one.
+    const store = getCrashRecoveryStore();
+    const waiting = store.get('activeSession');
+    if (waiting && waiting.id !== session.id) {
+      store.set('pendingSessions', [waiting, ...(store.get('pendingSessions') ?? [])]);
+    }
+
     // Save immediately
-    getCrashRecoveryStore().set('activeSession', this.currentSession);
+    store.set('activeSession', this.currentSession);
 
     // Start auto-save interval
     const settings = this.getSettings();
@@ -353,8 +360,31 @@ export class CrashRecoveryManager {
     });
 
     this.stopAutoSave();
+    const wasTracking = this.currentSession !== null;
     this.currentSession = null;
-    getCrashRecoveryStore().delete('activeSession');
+    // Without a tracked session, activeSession is one that still waits to be recovered.
+    if (wasTracking) this.removeActiveSession();
+  }
+
+  /** Stop tracking a session that could not be saved, and keep it to be offered at the next launch. */
+  releaseForRecovery(sessionId: string): void {
+    // A newer session is tracked: startTracking already set this one aside.
+    if (this.currentSession?.id !== sessionId) return;
+    this.stopAutoSave();
+    this.currentSession.lastSaveTime = Date.now();
+    getCrashRecoveryStore().set('activeSession', this.currentSession);
+    this.currentSession = null;
+  }
+
+  private removeActiveSession(): void {
+    const store = getCrashRecoveryStore();
+    const [next, ...rest] = store.get('pendingSessions') ?? [];
+    if (next) {
+      store.set('activeSession', next);
+      store.set('pendingSessions', rest);
+    } else {
+      store.delete('activeSession');
+    }
   }
 
   // ==========================================================================
@@ -408,8 +438,17 @@ export class CrashRecoveryManager {
    * Check if there's an incomplete session to recover
    */
   getIncompleteSession(): RecoverableSession | null {
+    // While a session is tracked, activeSession is the one being recorded or saved.
+    if (this.currentSession) return null;
     const session = getCrashRecoveryStore().get('activeSession');
     return session ? structuredClone(session) : null;
+  }
+
+  /** Every unsaved session still to be recovered, so its files are kept. */
+  getRecoverableSessionIds(): string[] {
+    const store = getCrashRecoveryStore();
+    return [store.get('activeSession'), ...(store.get('pendingSessions') ?? [])]
+      .flatMap((session) => (session ? [session.id] : []));
   }
 
   /**
@@ -427,7 +466,7 @@ export class CrashRecoveryManager {
         },
       });
     }
-    getCrashRecoveryStore().delete('activeSession');
+    this.removeActiveSession();
   }
 
   /**

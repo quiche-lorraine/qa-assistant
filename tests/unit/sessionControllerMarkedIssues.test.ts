@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionController, type Session } from '../../src/main/SessionController';
 import type { MarkedIssuePayload } from '../../src/shared/types';
 
@@ -86,5 +86,35 @@ describe('SessionController marked issues', () => {
 
     expect(controller.setSessionMetadata({ audioPath: '/new/audio.wav' }, activeId)).toBe(true);
     expect(controller.getSession()?.metadata.audioPath).toBe('/new/audio.wav');
+  });
+});
+
+describe('SessionController recording limits', () => {
+  it('warns once near the limit, then asks for a saved stop', () => {
+    const controller = activeController();
+    controllers.push(controller);
+    const onWarning = vi.fn();
+    const onMaxDuration = vi.fn();
+    controller.setEventCallbacks({ onStateChange: vi.fn(), onFeedbackItem: vi.fn(), onError: vi.fn(), onWarning, onMaxDuration });
+    const internals = controller as unknown as {
+      getActiveDurationMs: () => number;
+      checkRecordingDuration: () => void;
+      handleServiceError: (service: string, error: Error) => void;
+    };
+    const elapsed = vi.spyOn(internals, 'getActiveDurationMs').mockReturnValue(25 * 60_000);
+    internals.checkRecordingDuration();
+    internals.checkRecordingDuration();
+    expect(onWarning).toHaveBeenCalledTimes(1);
+    expect(onWarning.mock.calls[0][0]).toContain('in 5 min');
+    expect(onMaxDuration).not.toHaveBeenCalled();
+
+    elapsed.mockReturnValue(30 * 60_000);
+    internals.checkRecordingDuration();
+    expect(onMaxDuration).toHaveBeenCalledTimes(1);
+    expect(controller.getState()).toBe('recording');
+
+    internals.handleServiceError('audio', new Error('unplugged'));
+    expect(controller.getState()).toBe('recording');
+    expect(onWarning).toHaveBeenLastCalledWith(expect.stringContaining('Microphone lost'));
   });
 });

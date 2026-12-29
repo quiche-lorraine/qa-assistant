@@ -452,6 +452,7 @@ const EXACT_TRANSLATIONS: Record<string, string> = {
   Cue: '標記',
   Draw: '繪製',
   Done: '完成',
+  'Microphone lost · the video still records, without your voice': '麥克風已中斷 · 影片仍在錄製，但沒有聲音',
   'Annotation is unavailable for this capture': '這次擷取無法使用標註',
   'Choose Draw, mark the screen, then choose Done to save': '選擇「繪製」、標記螢幕，再選擇「完成」儲存',
   'Marked area ready · click to save and continue': '標記區域已準備完成 · 點擊以儲存並繼續',
@@ -529,6 +530,8 @@ const EXACT_TRANSLATIONS: Record<string, string> = {
 };
 
 const FRAGMENT_TRANSLATIONS: Array<[string, string]> = [
+  ['Microphone problem · ', '麥克風問題 · '],
+  ['30-minute limit · stops and saves in ', '30 分鐘上限 · 自動停止並儲存，剩餘 '],
   ['You can keep using the app.', '您可以繼續使用應用程式。'],
   ['Welcome to ', '歡迎使用 '],
   [' and intelligent screenshots.', ' 與智慧螢幕截圖。'],

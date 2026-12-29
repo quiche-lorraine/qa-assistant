@@ -55,6 +55,8 @@ export interface RecordingContextValue {
   sessionDir: string | null;
   reviewSession: ReviewSession | null;
   errorMessage: string | null;
+  /** What the user must know while the recording goes on. */
+  recordingWarning: string | null;
 
   // Capability
   hasTranscriptionCapability: boolean | null;
@@ -138,6 +140,7 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [sessionDir, setSessionDir] = useState<string | null>(null);
   const [reviewSession, setReviewSession] = useState<ReviewSession | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [recordingWarning, setRecordingWarning] = useState<string | null>(null);
   const [hasTranscriptionCapability, setHasTranscriptionCapability] = useState<boolean | null>(null);
   const [rawProcessingProgress, setRawProcessingProgress] = useState<ProcessingProgress | null>(null);
 
@@ -355,6 +358,7 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         stopRequestedRef.current = false;
         outputReadyRef.current = false;
         setErrorMessage(null);
+        setRecordingWarning(null);
         setReportPath(null);
         setRecordingPath(null);
         setAudioPath(null);
@@ -430,6 +434,8 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setErrorMessage(payload.message);
     });
 
+    const unsubWarning = window.markuprx.session.onWarning((payload) => setRecordingWarning(payload.message));
+
     const unsubOutputError = window.markuprx.output.onError((payload) => {
       stopRequestedRef.current = false;
       outputReadyRef.current = false;
@@ -444,6 +450,7 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubScreenshot();
       unsubReady();
       unsubSessionError();
+      unsubWarning();
       unsubOutputError();
 
       if (recorder.isRecording()) {
@@ -691,6 +698,7 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     sessionDir,
     reviewSession,
     errorMessage,
+    recordingWarning,
     hasTranscriptionCapability,
     rawProcessingProgress,
     processingStartedAt: processingStartedAtRef.current,
@@ -723,6 +731,7 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     sessionDir,
     reviewSession,
     errorMessage,
+    recordingWarning,
     hasTranscriptionCapability,
     rawProcessingProgress,
     // processingStartedAtRef.current is intentionally excluded from deps:

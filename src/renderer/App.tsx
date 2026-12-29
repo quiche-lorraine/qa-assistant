@@ -161,6 +161,7 @@ const App: React.FC = () => {
             audioLevel={recording.audioLevel}
             isVoiceActive={recording.isVoiceActive}
             isPaused={recording.isPaused}
+            warning={recording.recordingWarning}
             manualShortcut={ui.settings?.hotkeys?.manualScreenshot}
             toggleShortcut={ui.settings?.hotkeys?.toggleRecording}
             pauseShortcut={ui.settings?.hotkeys?.pauseResume}

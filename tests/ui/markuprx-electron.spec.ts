@@ -3774,6 +3774,64 @@ test.describe('QA Assistant desktop application', () => {
     await cancelActiveSession(mainWindow);
   });
 
+  test('saves the session by itself at the maximum duration, after a visible warning', async ({}, testInfo) => {
+    harness.env.MARKUPRX_E2E_MAX_RECORDING_MS = '8000';
+    const launched = await launchApplication(harness);
+    application = launched.application;
+    const { mainWindow } = launched;
+    await selectDeterministicWindow(application, mainWindow);
+
+    const warning = mainWindow.getByRole('alert').filter({ hasText: '30-minute limit' });
+    await expect(warning).toBeVisible();
+    await mainWindow.screenshot({ path: testInfo.outputPath('recording-warning.png') });
+    expect(await seriousAccessibilityViolations(mainWindow)).toEqual([]);
+
+    await expect.poll(async () => (await diagnostics(mainWindow)).state, { timeout: 45_000 }).toBe('complete');
+    await expect.poll(async () => readdir(harness.outputRoot)).toHaveLength(1);
+    const sessionDir = await findOnlySessionDirectory(harness.outputRoot);
+    await expect.poll(async () => (await readdir(sessionDir)).filter((file) => /^session-(recording|audio)\./.test(file)))
+      .toHaveLength(2);
+    const files = await readdir(sessionDir);
+    expect(files).toContain('feedback-report.md');
+    expect(files.some((file) => file.startsWith('session-recording.'))).toBe(true);
+    expect(files.some((file) => file.startsWith('session-audio.'))).toBe(true);
+  });
+
+  test('offers the session with its video and voice after a quit during the recording', async () => {
+    test.setTimeout(90_000);
+    let launched = await launchApplication(harness);
+    application = launched.application;
+    await selectDeterministicWindow(application, launched.mainWindow);
+    await launched.mainWindow.waitForTimeout(4_000);
+    await application.close();
+    application = null;
+
+    launched = await launchApplication(harness);
+    application = launched.application;
+    const { mainWindow } = launched;
+    const recoveryDialog = await expectContainedDialog(mainWindow, 'Recover Previous Session?');
+    await recoveryDialog.getByRole('button', { name: /Recover Session/ }).click();
+    await expect(recoveryDialog).toBeHidden({ timeout: 30_000 });
+
+    const files = await readdir(await findOnlySessionDirectory(harness.outputRoot));
+    expect(files.some((file) => file.startsWith('session-recording.'))).toBe(true);
+    expect(files.some((file) => file.startsWith('session-audio.'))).toBe(true);
+  });
+
+  test('saves what was recorded when the capture window reloads', async () => {
+    const launched = await launchApplication(harness);
+    application = launched.application;
+    const { mainWindow } = launched;
+    await selectDeterministicWindow(application, mainWindow);
+    await mainWindow.waitForTimeout(3_000);
+    await mainWindow.evaluate(() => window.location.reload()).catch(() => undefined);
+
+    await expect.poll(async () => {
+      const [dir] = (await readdir(harness.outputRoot, { withFileTypes: true })).filter((entry) => entry.isDirectory());
+      return dir ? (await readdir(join(harness.outputRoot, dir.name))).filter((file) => /^session-/.test(file)).length : 0;
+    }, { timeout: 45_000 }).toBeGreaterThanOrEqual(2);
+  });
+
   test('recovers committed marked evidence and narration after forced process termination', async () => {
     test.setTimeout(90_000);
     let launched = await launchApplication(harness);

@@ -78,7 +78,7 @@ interface SessionAPI {
     target?: CaptureTarget | string,
     sourceName?: string
   ) => Promise<{ success: boolean; sessionId?: string; cancelled?: boolean; error?: string }>;
-  stop: () => Promise<{
+  stop: (reason?: string) => Promise<{
     success: boolean;
     session?: SessionPayload;
     reportPath?: string;
@@ -98,6 +98,7 @@ interface SessionAPI {
   onFeedbackItem: (callback: (data: FeedbackItemPayload) => void) => Unsubscribe;
   onVoiceActivity: (callback: (data: { active: boolean }) => void) => Unsubscribe;
   onError: (callback: (data: { message: string }) => void) => Unsubscribe;
+  onWarning: (callback: (data: { message: string }) => void) => Unsubscribe;
 }
 
 /**
