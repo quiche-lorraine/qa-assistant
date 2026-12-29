@@ -1351,6 +1351,8 @@ export interface SessionMetadata {
   transcriptionSource?: TranscriptionSource;
   /** The selected provider failed; local Whisper may have taken over. */
   transcriptionProviderFailure?: TranscriptionProviderFailure;
+  /** Seconds of narration local Whisper could not transcribe, when it transcribed the rest. */
+  transcriptionSkippedSeconds?: number;
   /** Extra instructions of a report profile, added to the analysis prompt. */
   reportInstructions?: ReportInstructions;
 }

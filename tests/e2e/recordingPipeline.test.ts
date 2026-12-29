@@ -391,7 +391,6 @@ describe('Recording Pipeline E2E', () => {
 
       const result = await processor.process({
         videoPath: '/test/video.mp4',
-        audioPath: '/test/audio.wav',
         sessionDir: '/test/session',
         transcriptSegments: segments,
         onProgress: (p) => progressSteps.push(p.step),
@@ -406,7 +405,6 @@ describe('Recording Pipeline E2E', () => {
     it('should return empty result with no transcript segments', async () => {
       const result = await processor.process({
         videoPath: '/test/video.mp4',
-        audioPath: '',
         sessionDir: '/test/session',
       });
 
@@ -422,7 +420,6 @@ describe('Recording Pipeline E2E', () => {
       const segments = createTestSegments(3);
       const result = await processor.process({
         videoPath: '/test/video.mp4',
-        audioPath: '/test/audio.wav',
         sessionDir: '/test/session',
         transcriptSegments: segments,
       });
@@ -437,7 +434,6 @@ describe('Recording Pipeline E2E', () => {
 
       await processor.process({
         videoPath: '/test/video.mp4',
-        audioPath: '/test/audio.wav',
         sessionDir: '/test/session',
         transcriptSegments: segments,
         onProgress: (p) => {

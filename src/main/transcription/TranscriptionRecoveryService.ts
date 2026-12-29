@@ -6,8 +6,11 @@
  * providers.json in order (primary, then fallbacks), then local Whisper. Extracted from SessionController for separation of concerns.
  */
 
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { CapturedAudioAsset } from '../audio/AudioCapture';
-import { extensionFromMimeType } from '../audio/audioUtils';
+import { CAPTURE_SAMPLE_RATE, extensionFromMimeType } from '../audio/audioUtils';
 import { getSettingsManager } from '../settings';
 import { whisperService } from './WhisperService';
 import type { TranscriptEvent } from './types';
@@ -43,10 +46,8 @@ export type {
 // =============================================================================
 
 const WHISPER_RECOVERY_CHUNK_SECONDS = 30;
-// Match the maximum recording session duration. Recovery still processes the
-// audio in 30-second chunks, so long sessions do not need one large Whisper
-// invocation.
-const MAX_POST_SESSION_LOCAL_RECOVERY_DURATION_SEC = 30 * 60;
+const WHISPER_CHUNK_ATTEMPTS = 2;
+const MAX_FAILED_CHUNKS_IN_A_ROW = 3;
 
 // =============================================================================
 // Types
@@ -68,6 +69,8 @@ export interface TranscriptRecoveryResult {
   failure?: TranscriptionFailure;
   /** Who produced the events, when there are any. */
   source?: TranscriptionSource;
+  /** Seconds of narration local Whisper could not transcribe, when it transcribed the rest. */
+  skippedSeconds?: number;
   /** The selected provider failed; set even when local Whisper took over. */
   providerFailure?: TranscriptionProviderFailure;
 }
@@ -86,6 +89,7 @@ export interface RecoveryAttempt {
   events: TranscriptEvent[];
   outcome: 'success' | 'no-speech' | 'provider-error';
   error?: string;
+  skippedSeconds?: number;
 }
 
 export interface TranscriptionRecoveryDependencies {
@@ -108,7 +112,9 @@ export interface TranscriptionRecoveryDependencies {
     audioSamples: Float32Array,
     sessionStartSec: number,
     maxAttempts: number,
+    onProgress?: (fraction: number) => void,
   ): Promise<RecoveryAttempt>;
+  decodeAudio(asset: CapturedAudioAsset): Promise<Float32Array>;
   isLocalModelAvailable(): boolean;
 }
 
@@ -330,77 +336,90 @@ async function recoverWithProvider(
 }
 
 /**
- * Recover transcript via local Whisper from raw PCM audio samples.
+ * Recover transcript via local Whisper from raw PCM audio samples. A chunk that
+ * keeps failing is skipped: the others are not transcribed again for it.
  */
-async function recoverWithWhisper(
+export async function recoverWithWhisper(
   audioSamples: Float32Array,
   sessionStartSec: number,
   maxAttempts: number,
+  onProgress?: (fraction: number) => void,
 ): Promise<RecoveryAttempt> {
-  const sampleRate = 16000;
-  const chunkSamples = sampleRate * WHISPER_RECOVERY_CHUNK_SECONDS;
+  const chunkSamples = CAPTURE_SAMPLE_RATE * WHISPER_RECOVERY_CHUNK_SECONDS;
+  const events: TranscriptEvent[] = [];
   let lastError = 'local model failed after retries';
+  let skippedSeconds = 0;
+  let failedInARow = 0;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const recoveredSegments: Array<{
-        text: string;
-        startTime: number;
-        endTime: number;
-        confidence: number;
-      }> = [];
-      for (let offset = 0; offset < audioSamples.length; offset += chunkSamples) {
-        const chunk = audioSamples.subarray(offset, Math.min(audioSamples.length, offset + chunkSamples));
-        const chunkStartSec = sessionStartSec + offset / sampleRate;
-        const chunkSegments = await whisperService.transcribeSamples(chunk, chunkStartSec);
-        recoveredSegments.push(...chunkSegments);
+  for (let offset = 0; offset < audioSamples.length; offset += chunkSamples) {
+    const chunk = audioSamples.subarray(offset, Math.min(audioSamples.length, offset + chunkSamples));
+    const chunkSeconds = chunk.length / CAPTURE_SAMPLE_RATE;
 
-        // Yield between chunks to keep the app responsive during longer sessions.
-        if (offset + chunkSamples < audioSamples.length) {
-          await new Promise((resolve) => setTimeout(resolve, 0));
-        }
-      }
+    // The model does not work at all: don't make the user wait for every other chunk.
+    if (failedInARow === MAX_FAILED_CHUNKS_IN_A_ROW) {
+      skippedSeconds += chunkSeconds;
+      continue;
+    }
 
-      const recoveredEvents: TranscriptEvent[] = recoveredSegments
-        .map((segment) => ({
-          text: segment.text,
-          isFinal: true as const,
-          confidence: segment.confidence,
-          timestamp: normalizeTranscriptTimestamp(segment.startTime, sessionStartSec),
-          tier: 'whisper' as const,
-        }))
-        .filter((segment) => segment.text.trim().length > 0);
-
-      if (recoveredEvents.length === 0) {
+    let transcribed = false;
+    for (let attempt = 1; attempt <= maxAttempts && !transcribed; attempt++) {
+      try {
+        const segments = await whisperService.transcribeSamples(
+          chunk,
+          sessionStartSec + offset / CAPTURE_SAMPLE_RATE,
+        );
+        events.push(...segments
+          .filter((segment) => segment.text.trim().length > 0)
+          .map((segment) => ({
+            text: segment.text,
+            isFinal: true as const,
+            confidence: segment.confidence,
+            timestamp: normalizeTranscriptTimestamp(segment.startTime, sessionStartSec),
+            tier: 'whisper' as const,
+          })));
+        transcribed = true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        lastError = message.trim().slice(0, 180) || lastError;
         console.warn(
-          `[TranscriptionRecovery] Whisper recovery attempt ${attempt}/${maxAttempts} detected no speech.`,
+          `[TranscriptionRecovery] Whisper chunk at ${Math.round(offset / CAPTURE_SAMPLE_RATE)}s failed `
+          + `(attempt ${attempt}/${maxAttempts}): ${message}`,
         );
         if (attempt < maxAttempts) {
           await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
-          continue;
         }
-        return { events: [], outcome: 'no-speech' };
-      }
-
-      console.log(
-        `[TranscriptionRecovery] Recovered ${recoveredEvents.length} segments via Whisper (attempt ${attempt}/${maxAttempts}).`,
-      );
-      return { events: recoveredEvents, outcome: 'success' };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      lastError = message.trim().slice(0, 180) || 'local model failed after retries';
-      console.warn(
-        `[TranscriptionRecovery] Whisper recovery attempt ${attempt}/${maxAttempts} failed: ${message}`,
-      );
-
-      if (attempt < maxAttempts) {
-        const delayMs = 400 * attempt;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
+
+    failedInARow = transcribed ? 0 : failedInARow + 1;
+    if (!transcribed) skippedSeconds += chunkSeconds;
+    onProgress?.(Math.min(1, (offset + chunk.length) / audioSamples.length));
+    // Yield between chunks to keep the app responsive during longer sessions.
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  return { events: [], outcome: 'provider-error', error: lastError };
+  if (events.length === 0) {
+    return skippedSeconds > 0
+      ? { events, outcome: 'provider-error', error: lastError }
+      : { events, outcome: 'no-speech' };
+  }
+  console.log(
+    `[TranscriptionRecovery] Recovered ${events.length} segments via Whisper`
+    + `${skippedSeconds > 0 ? `, ${Math.round(skippedSeconds)}s skipped` : ''}.`,
+  );
+  return { events, outcome: 'success', ...(skippedSeconds > 0 ? { skippedSeconds } : {}) };
+}
+
+/** Raw samples of an encoded recording, when the raw capture is missing. */
+async function decodeAudio(asset: CapturedAudioAsset): Promise<Float32Array> {
+  const directory = await mkdtemp(join(tmpdir(), 'markuprx-decode-'));
+  try {
+    const path = join(directory, `audio${extensionFromMimeType(asset.mimeType)}`);
+    await writeFile(path, asset.buffer);
+    return await whisperService.loadAudioAsSamples(path);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 // =============================================================================
@@ -415,12 +434,14 @@ async function recoverWithWhisper(
  *
  * @param sessionStartSec - Session start time in epoch seconds
  * @param audioData - Audio data from the capture service
+ * @param onProgress - Share of the audio local Whisper has gone through
  * @returns Recovered transcript events (may be empty)
  */
 export async function recoverTranscript(
   sessionStartSec: number,
   audioData: RecoveryAudioData,
   dependencyOverrides: Partial<TranscriptionRecoveryDependencies> = {},
+  onProgress?: (fraction: number) => void,
 ): Promise<TranscriptRecoveryResult> {
   const legacyResolve = dependencyOverrides.resolveProvider;
   const dependencies: TranscriptionRecoveryDependencies = {
@@ -433,6 +454,7 @@ export async function recoverTranscript(
     resolveProvidersAfterWhisper: legacyResolve ? async () => [] : resolveSelectedProvidersAfterWhisper,
     recoverWithProvider,
     recoverWithWhisper,
+    decodeAudio,
     isLocalModelAvailable: () => whisperService.isModelAvailable(),
     ...dependencyOverrides,
   };
@@ -518,26 +540,33 @@ export async function recoverTranscript(
   const withProviderFailure = <T extends TranscriptRecoveryResult>(result: T): T =>
     providerFailure ? { ...result, providerFailure } : result;
 
-  // Fall back to local Whisper (raw PCM only)
+  // Fall back to local Whisper
   const localModelAvailable = dependencies.isLocalModelAvailable();
-  if (hasPcmAudio && audioData.capturedAudioBuffer && localModelAvailable) {
-    const audioSamples = new Float32Array(
-      audioData.capturedAudioBuffer.buffer,
-      audioData.capturedAudioBuffer.byteOffset,
-      audioData.capturedAudioBuffer.byteLength / 4,
-    );
-    const audioDurationSec = audioSamples.length / 16000;
-    if (audioDurationSec <= MAX_POST_SESSION_LOCAL_RECOVERY_DURATION_SEC) {
-      localAttempt = await dependencies.recoverWithWhisper(audioSamples, sessionStartSec, 3);
-      if (localAttempt.events.length > 0) {
-        return withProviderFailure({ events: localAttempt.events, source: { kind: 'local-whisper' } });
-      }
-    } else {
+  if (localModelAvailable) {
+    try {
+      const pcm = audioData.capturedAudioBuffer;
+      const audioSamples = pcm && hasPcmAudio
+        ? new Float32Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.byteLength / 4))
+        : await dependencies.decodeAudio(audioData.capturedAudioAsset!);
+      localAttempt = await dependencies.recoverWithWhisper(
+        audioSamples,
+        sessionStartSec,
+        WHISPER_CHUNK_ATTEMPTS,
+        onProgress,
+      );
+    } catch (error) {
       localAttempt = {
         events: [],
         outcome: 'provider-error',
-        error: `session is too long for local recovery (${Math.round(audioDurationSec)}s)`,
+        error: error instanceof Error ? error.message : String(error),
       };
+    }
+    if (localAttempt.events.length > 0) {
+      return withProviderFailure({
+        events: localAttempt.events,
+        source: { kind: 'local-whisper' },
+        ...(localAttempt.skippedSeconds ? { skippedSeconds: localAttempt.skippedSeconds } : {}),
+      });
     }
   }
 
@@ -586,23 +615,11 @@ export async function recoverTranscript(
     };
   }
 
-  if (!localModelAvailable) {
-    return {
-      events: [],
-      failure: {
-        code: 'not-configured',
-        message: 'Download a local Whisper model or choose a transcription provider, then record again.',
-      },
-    };
-  }
-
   return {
     events: [],
     failure: {
-      code: 'whisper-failed',
-      message: hasPcmAudio
-        ? 'Local Whisper transcription could not process the recorded narration.'
-        : 'Local Whisper transcription could not use the captured audio format.',
+      code: 'not-configured',
+      message: 'Download a local Whisper model or choose a transcription provider, then record again.',
     },
   };
 }

@@ -58,9 +58,9 @@ export interface ClaudeAnalyzerOptions {
 
 export const DEFAULT_CLAUDE_ANALYZER_OPTIONS: ClaudeAnalyzerOptions = {
   model: DEFAULT_ANTHROPIC_MODEL,
-  maxTokens: 4096,
+  maxTokens: 8192,
   temperature: 0.3,
-  timeoutMs: 30_000,
+  timeoutMs: 3 * 60_000,
 };
 
 /**

@@ -445,7 +445,8 @@ export class WhisperService extends EventEmitter {
       translateToEnglish: this.config.translateToEnglish,
       initialPrompt: this.config.initialPrompt,
       vadModelPath: this.getVadModelPath(),
-      timeoutMs: 60_000,
+      // A 30-second chunk with the large model takes over a minute on a slow processor.
+      timeoutMs: 180_000,
     });
   }
 
@@ -719,6 +720,7 @@ export class WhisperService extends EventEmitter {
         '-y',
         tempPath,
       ], {
+        timeout: 120_000,
         env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG, TMPDIR: process.env.TMPDIR },
       });
 

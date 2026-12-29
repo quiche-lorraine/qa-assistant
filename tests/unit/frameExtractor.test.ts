@@ -9,13 +9,18 @@
  * - Edge cases (empty timestamps, single frame, etc.)
  */
 
+import { writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { FrameExtractor } from '../../src/main/pipeline/FrameExtractor';
 
 // =============================================================================
 // Mock child_process
 // =============================================================================
 
-const mockExecFile = vi.fn();
+const { mockExecFile } = vi.hoisted(() => ({ mockExecFile: vi.fn() }));
 
 vi.mock('child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('child_process')>()),
@@ -122,32 +127,6 @@ class TestableFrameExtractor {
     return deduped;
   }
 
-  // --- Build ffmpeg args for testing ---
-
-  buildAccurateArgs(videoPath: string, timestamp: number, outputPath: string): string[] {
-    return [
-      '-i', videoPath,
-      '-ss', String(timestamp),
-      '-frames:v', '1',
-      '-vf', 'format=rgb24',
-      '-q:v', '2',
-      '-y',
-      outputPath,
-    ];
-  }
-
-  buildFastArgs(videoPath: string, timestamp: number, outputPath: string): string[] {
-    return [
-      '-ss', String(timestamp),
-      '-i', videoPath,
-      '-frames:v', '1',
-      '-vf', 'format=rgb24',
-      '-q:v', '2',
-      '-y',
-      outputPath,
-    ];
-  }
-
   // --- Simulate extraction ---
 
   async simulateExtract(request: {
@@ -222,35 +201,37 @@ describe('FrameExtractor', () => {
     });
   });
 
-  describe('Frame Extraction Command Building', () => {
-    it('should build accurate extraction args with -ss after -i', () => {
-      const args = extractor.buildAccurateArgs('/tmp/video.webm', 5.5, '/tmp/frame.png');
+  describe('Frame Extraction Commands', () => {
+    it('seeks to the frame, and decodes from the start only when seeking gives nothing', async () => {
+      const outputDir = await mkdtemp(join(tmpdir(), 'markuprx-frames-'));
+      try {
+        await mkdir(join(outputDir, 'screenshots'));
+        const seekFails = 9;
+        const inputs: string[][] = [];
+        mockExecFile.mockImplementation(async (command: string, args: string[]) => {
+          if (command === 'ffprobe') return { stdout: '20' };
+          if (args[0] === '-version') return { stdout: '' };
+          inputs.push(args.slice(0, 4));
+          const failed = args[0] === '-ss' && args[1] === String(seekFails);
+          if (!failed) writeFileSync(args[args.length - 1], 'png');
+          return { stdout: '' };
+        });
 
-      expect(args[0]).toBe('-i');
-      expect(args[1]).toBe('/tmp/video.webm');
-      expect(args[2]).toBe('-ss');
-      expect(args[3]).toBe('5.5');
-      expect(args[4]).toBe('-frames:v');
-      expect(args[5]).toBe('1');
-    });
+        const result = await new FrameExtractor().extract({
+          videoPath: '/video.webm',
+          timestamps: [3, seekFails],
+          outputDir,
+        });
 
-    it('should build fast extraction args with -ss before -i', () => {
-      const args = extractor.buildFastArgs('/tmp/video.webm', 5.5, '/tmp/frame.png');
-
-      expect(args[0]).toBe('-ss');
-      expect(args[1]).toBe('5.5');
-      expect(args[2]).toBe('-i');
-      expect(args[3]).toBe('/tmp/video.webm');
-    });
-
-    it('should include -y flag for overwrite', () => {
-      const args = extractor.buildAccurateArgs('/tmp/video.webm', 0, '/tmp/frame.png');
-      expect(args).toContain('-y');
-    });
-
-    it('should include output path as last argument', () => {
-      const args = extractor.buildAccurateArgs('/tmp/video.webm', 0, '/tmp/output.png');
-      expect(args[args.length - 1]).toBe('/tmp/output.png');
+        expect(result.frames.map((frame) => frame.success)).toEqual([true, true]);
+        expect(inputs).toEqual([
+          ['-ss', '3', '-i', '/video.webm'],
+          ['-ss', '9', '-i', '/video.webm'],
+          ['-i', '/video.webm', '-ss', '9'],
+        ]);
+      } finally {
+        await rm(outputDir, { recursive: true, force: true });
+      }
     });
   });
 

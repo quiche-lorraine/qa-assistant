@@ -23,7 +23,6 @@ describe('PostProcessor annotation-only frames', () => {
 
     const result = await processor.process({
       videoPath: '/tmp/recording.webm',
-      audioPath: '',
       sessionDir: '/tmp/report',
       aiMomentHints: [hint],
     });
@@ -73,7 +72,6 @@ describe('PostProcessor annotation-only frames', () => {
 
     const result = await processor.process({
       videoPath: '/tmp/recording.webm',
-      audioPath: '',
       sessionDir: '/tmp/report',
       aiMomentHints: hints,
     });

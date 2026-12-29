@@ -30,6 +30,8 @@ export class LmStudioProviderError extends Error {
 export interface LmStudioProviderDependencies {
   fetchFn: typeof fetch;
   timeoutMs: number;
+  /** Writing the report: a local model may first load, then runs on this machine. */
+  analysisTimeoutMs: number;
 }
 
 function buildPrompt(session: Session): string {
@@ -68,6 +70,8 @@ export class LmStudioProvider implements AnalysisProviderAdapter {
     this.dependencies = {
       fetchFn: fetch,
       timeoutMs: 5_000,
+      // fetch itself gives up on an answer that has not started after 5 minutes.
+      analysisTimeoutMs: 5 * 60_000,
       ...dependencies,
     };
   }
@@ -129,7 +133,7 @@ export class LmStudioProvider implements AnalysisProviderAdapter {
           schema: ANALYSIS_JSON_SCHEMA,
         },
       },
-    });
+    }, this.dependencies.analysisTimeoutMs);
     const content = (response as {
       choices?: Array<{ message?: { content?: unknown } }>;
     }).choices?.[0]?.message?.content;
@@ -157,7 +161,7 @@ export class LmStudioProvider implements AnalysisProviderAdapter {
     });
   }
 
-  private post(path: string, body: unknown): Promise<unknown> {
+  private post(path: string, body: unknown, timeoutMs = this.dependencies.timeoutMs): Promise<unknown> {
     return fetchBoundedJson(`${LM_STUDIO_ORIGIN}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -165,7 +169,7 @@ export class LmStudioProvider implements AnalysisProviderAdapter {
     }, {
       fetchFn: this.dependencies.fetchFn,
       allowedOrigin: LM_STUDIO_ORIGIN,
-      timeoutMs: this.dependencies.timeoutMs,
+      timeoutMs,
       maxResponseBytes: 1024 * 1024,
     });
   }
