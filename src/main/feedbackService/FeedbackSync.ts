@@ -57,6 +57,16 @@ function remoteFromView(view: RemoteSessionView, uploadedAt: string): RemoteSess
   };
 }
 
+/**
+ * A sending that started and has not finished, kept in metadata.json under
+ * `pendingUpload` with the status sent first. Until it is done the session is
+ * not shown as sent, and each sync tries again.
+ */
+function pendingUploadStatus(metadata: Record<string, unknown>): SessionStatus | null {
+  const pending = metadata.pendingUpload as { status?: unknown } | null | undefined;
+  return pending ? normalizeSessionStatus(pending.status) : null;
+}
+
 export class FeedbackSync {
   private running: Promise<unknown> = Promise.resolve();
 
@@ -106,41 +116,48 @@ export class FeedbackSync {
 
   /** Sends a session and the screenshots the service does not have yet. */
   uploadSession(sessionDir: string): Promise<FeedbackServiceUploadResult> {
-    return this.serialize(async () => {
-      try {
-        const client = await this.client();
-        const { payload, files } = await buildSessionUpload(sessionDir, this.deps.appVersion);
-        let view = await client.putSession(payload);
-        let uploaded = 0;
-        for (const name of view.missingScreenshots ?? []) {
-          const path = files.get(name);
-          const entry = payload.screenshots.find((shot) => shot.name === name);
-          if (!path || !entry) {
-            continue;
-          }
-          await client.putScreenshot(payload.sessionId, name, await fs.readFile(path), entry.contentType);
-          uploaded += 1;
+    return this.serialize(() => this.upload(sessionDir));
+  }
+
+  private async upload(sessionDir: string): Promise<FeedbackServiceUploadResult> {
+    try {
+      const client = await this.client();
+      const { payload, files } = await buildSessionUpload(sessionDir, this.deps.appVersion);
+      const before = await readSessionMetadata(sessionDir);
+      const sentStatus = pendingUploadStatus(before) ?? normalizeSessionStatus(before.status);
+      await updateSessionMetadata(sessionDir, { pendingUpload: { status: sentStatus } });
+      let view = await client.putSession(payload);
+      let uploaded = 0;
+      for (const name of view.missingScreenshots ?? []) {
+        const path = files.get(name);
+        const entry = payload.screenshots.find((shot) => shot.name === name);
+        if (!path || !entry) {
+          continue;
         }
-        const metadata = await readSessionMetadata(sessionDir);
-        const previous = parseRemoteSessionState(metadata.remote);
-        // A status changed here while the session was not on the service yet
-        // was sent as `initialStatus` only on the first upload: send it now.
-        const localStatus = normalizeSessionStatus(metadata.status);
-        if (previous?.pendingStatus && localStatus !== view.status) {
-          const result = await client.putStatus(payload.sessionId, {
-            status: localStatus,
-            expectedStatusUpdatedAt: previous.statusUpdatedAt ?? view.statusUpdatedAt,
-          });
-          view = result.view;
-        }
-        const remote = remoteFromView(view, new Date().toISOString());
-        await updateSessionMetadata(sessionDir, { status: view.status, remote });
-        this.deps.onSessionsChanged?.();
-        return { ok: true, uploadedScreenshots: uploaded, remote };
-      } catch (error) {
-        return { ok: false, error: errorMessage(error) };
+        await client.putScreenshot(payload.sessionId, name, await fs.readFile(path), entry.contentType);
+        uploaded += 1;
       }
-    });
+      const metadata = await readSessionMetadata(sessionDir);
+      const previous = parseRemoteSessionState(metadata.remote);
+      // A status changed here while the session was not on the service yet
+      // was sent as `initialStatus` only on the first upload: send it now.
+      const localStatus = normalizeSessionStatus(metadata.status);
+      // Same for one changed between two attempts, unless the service's changed too.
+      const changedSinceFirstTry = !previous && localStatus !== sentStatus && view.status === sentStatus;
+      if ((previous?.pendingStatus || changedSinceFirstTry) && localStatus !== view.status) {
+        const result = await client.putStatus(payload.sessionId, {
+          status: localStatus,
+          expectedStatusUpdatedAt: previous?.statusUpdatedAt ?? view.statusUpdatedAt,
+        });
+        view = result.view;
+      }
+      const remote = remoteFromView(view, new Date().toISOString());
+      await updateSessionMetadata(sessionDir, { status: view.status, remote, pendingUpload: undefined });
+      this.deps.onSessionsChanged?.();
+      return { ok: true, uploadedScreenshots: uploaded, remote };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
   }
 
   /**
@@ -191,7 +208,7 @@ export class FeedbackSync {
     }
   }
 
-  /** Sends pending local changes, then reads what changed on the service. */
+  /** Sends pending local changes, reads what changed on the service, then retries unfinished uploads. */
   sync(): Promise<FeedbackServiceSyncResult> {
     return this.serialize(async () => {
       try {
@@ -237,6 +254,17 @@ export class FeedbackSync {
         if (updated > 0) {
           this.deps.onSessionsChanged?.();
         }
+        // Last, so an unreachable service has already ended the sync above.
+        for (const [sessionId, dir] of byId) {
+          const metadata = await readSessionMetadata(dir).catch(() => null);
+          if (!metadata || pendingUploadStatus(metadata) === null) {
+            continue;
+          }
+          const result = await this.upload(dir);
+          if (!result.ok) {
+            console.warn(`[FeedbackSync] Could not send ${sessionId} again:`, result.error);
+          }
+        }
         return { ok: true, updated };
       } catch (error) {
         return { ok: false, error: errorMessage(error) };
@@ -253,6 +281,10 @@ export class FeedbackSync {
     const previous = parseRemoteSessionState(metadata.remote);
     if (previous?.pendingStatus) {
       // A local change still waits to be sent; the next sync settles it.
+      return false;
+    }
+    if (previous === null && pendingUploadStatus(metadata) !== null) {
+      // The service has only a part of the session: it is not sent yet.
       return false;
     }
     const remote = remoteFromView(view, previous?.uploadedAt ?? view.contentUpdatedAt);

@@ -1962,6 +1962,58 @@ test.describe('QA Assistant desktop application', () => {
     expect(await seriousAccessibilityViolations(workspace)).toEqual([]);
   });
 
+  test('keeps unsaved edits when the session or the window changes, and the AI report when saving', async () => {
+    const sessionDir = await seedPortraitSession(harness.outputRoot, { id: 'draft-billing', sourceName: 'Billing Summary' });
+    await seedPortraitSession(harness.outputRoot, { id: 'draft-search', sourceName: 'Search Results' });
+    const metadataPath = join(sessionDir, 'metadata.json');
+    const metadata = JSON.parse(await readFile(metadataPath, 'utf8')) as Record<string, unknown>;
+    await writeFile(metadataPath, JSON.stringify({
+      ...metadata,
+      startTime: 1_700_000_000_000,
+      reviewFeedbackItems: [{
+        id: 'item-1', transcription: 'The total is wrong.', timestamp: 1_700_000_004_000, reviewItemKind: 'feedback', screenshots: [],
+      }],
+    }), 'utf8');
+    const aiReport = '# Billing\n\n> AI-analyzed by Claude | Duration: 5s\n\nWritten by the AI.\n';
+    await writeFile(join(sessionDir, 'feedback-report.md'), aiReport, 'utf8');
+
+    const launched = await launchApplication(harness);
+    application = launched.application;
+    const openWorkspace = () => openWorkspaceSurface(application!, () =>
+      launched.mainWindow.getByRole('button', { name: 'Open Workspace' }).click());
+    let workspace = await openWorkspace();
+    await showWorkspaceView(workspace, 'Sessions');
+    await workspace.getByRole('button', { name: /Billing Summary/ }).click();
+    await workspace.getByRole('button', { name: 'Edit', exact: true }).click();
+    await workspace.locator('p').filter({ hasText: 'The total is wrong.' }).first().dblclick();
+    await workspace.getByPlaceholder('Enter feedback text...').fill('The total is wrong after a refund.');
+
+    // Another session, then a closed window: the text being typed comes back.
+    await workspace.getByRole('button', { name: /Search Results/ }).click();
+    await expect(workspace.getByRole('heading', { name: 'Search Results', level: 2 })).toBeVisible();
+    await workspace.close();
+    workspace = await openWorkspace();
+    await showWorkspaceView(workspace, 'Sessions');
+    await workspace.getByRole('button', { name: /Billing Summary/ }).click();
+    await workspace.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(workspace.getByText('Your unsaved edits were restored.')).toBeVisible();
+    const editor = workspace.getByPlaceholder('Enter feedback text...');
+    await expect(editor).toHaveValue('The total is wrong after a refund.');
+    expect(await seriousAccessibilityViolations(workspace)).toEqual([]);
+
+    await editor.press('Enter');
+    await workspace.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(workspace.getByText(/The AI report is kept in feedback-report\.ai\.md/)).toBeVisible();
+    expect(await readFile(join(sessionDir, 'feedback-report.ai.md'), 'utf8')).toBe(aiReport);
+    expect(await readFile(join(sessionDir, 'feedback-report.md'), 'utf8')).toContain('after a refund');
+
+    // Nothing left to restore once saved.
+    await workspace.getByRole('button', { name: 'Back to the report' }).click();
+    await workspace.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(workspace.getByText('The total is wrong after a refund.').first()).toBeVisible();
+    await expect(workspace.getByText('Your unsaved edits were restored.')).toHaveCount(0);
+  });
+
   test('sets, filters and keeps the workflow status of saved sessions across a relaunch', async () => {
     const billingDir = await seedPortraitSession(harness.outputRoot, {
       id: 'status-billing',

@@ -19,7 +19,7 @@ import type {
   ReviewFeedbackItem,
 } from '../../shared/types';
 import type { Session } from '../SessionController';
-import { readSavedReviewSession } from './SavedReviewStore';
+import { hasSameFeedbackItems, readSavedReviewSession } from './SavedReviewStore';
 import {
   appendPreservedSections,
   assertContainedSessionDirectory,
@@ -28,6 +28,7 @@ import {
 import { insertMarkedIssuesSection } from './MarkedIssueReportBuilder';
 import type { AIAnalysisResult } from '../ai/types';
 import type { ReportFormat } from '../../shared/providerConfig';
+import { readSessionMetadata, updateSessionMetadata } from './SessionStatusStore';
 import { syncJsonReport } from './JsonReportWriter';
 
 export const SCREENSHOTS_APPENDIX_HEADING = 'Screenshots';
@@ -75,7 +76,7 @@ export function sessionFromReview(
   instructions?: ReportInstructions,
 ): Session {
   const ordinary = review.feedbackItems
-    .filter((item) => item.reviewItemKind !== 'marked-issue')
+    .filter((item) => item.reviewItemKind !== 'marked-issue' && item.transcription.trim())
     .sort((a, b) => a.timestamp - b.timestamp);
   const sourceId = typeof metadata.source?.id === 'string' ? metadata.source.id : 'saved-session';
   const sourceName = typeof metadata.source?.name === 'string' ? metadata.source.name : undefined;
@@ -146,12 +147,7 @@ export async function regenerateSessionReport(
     };
   }
   const reportPath = join(safeSessionDir, 'feedback-report.md');
-  const metadataPath = join(safeSessionDir, 'metadata.json');
-  const [previousReport, metadataText] = await Promise.all([
-    readFile(reportPath, 'utf8'),
-    readFile(metadataPath, 'utf8'),
-  ]);
-  const metadata = JSON.parse(metadataText) as StoredMetadata;
+  const metadata = await readSessionMetadata(safeSessionDir) as StoredMetadata;
   if (metadata.sessionId !== review.id) {
     return { success: false, error: 'The session does not match its saved report.' };
   }
@@ -183,6 +179,15 @@ export async function regenerateSessionReport(
     };
   }
 
+  // The analysis can take minutes: use the session as it is now.
+  const current = await readSavedReviewSession(safeSessionDir);
+  if (!current || !hasSameFeedbackItems(review, current)) {
+    return {
+      success: false,
+      error: 'The session was edited while the report was being written. Your edits were kept: write the report again to include them.',
+    };
+  }
+  const previousReport = await readFile(reportPath, 'utf8');
   const markedIssues = metadata.markedIssues ?? [];
   let report = result.document.content;
   if (markedIssues.length > 0) {
@@ -207,6 +212,6 @@ export async function regenerateSessionReport(
     model: record.model,
     analysis: result.pipelineOutput.analysis,
   });
-  await atomicWrite(metadataPath, `${JSON.stringify({ ...metadata, reportRun: record }, null, 2)}\n`);
+  await updateSessionMetadata(safeSessionDir, { reportRun: record });
   return { success: true, record };
 }

@@ -345,7 +345,7 @@ interface WindowAPI {
 }
 
 interface WorkspaceAPI {
-  onSessionsChanged: (callback: (data: { sessionId: string }) => void) => Unsubscribe;
+  onSessionsChanged: (callback: (data: { /** Absent when several sessions changed. */ sessionId?: string }) => void) => Unsubscribe;
   onNavigate: (callback: (navigation: WorkspaceNavigation) => void) => Unsubscribe;
   takePendingNavigation: () => Promise<WorkspaceNavigation | null>;
 }

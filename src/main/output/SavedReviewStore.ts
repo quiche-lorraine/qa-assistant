@@ -134,6 +134,11 @@ export function savedScreenshotFiles(
   return files;
 }
 
+/** False when the items were edited or transcribed again between two reads. */
+export function hasSameFeedbackItems(first: ReviewSession, second: ReviewSession): boolean {
+  return JSON.stringify(first.feedbackItems) === JSON.stringify(second.feedbackItems);
+}
+
 /**
  * Rebuilds the review session saved in a session folder, or null when the
  * session was saved before review items were kept on disk.

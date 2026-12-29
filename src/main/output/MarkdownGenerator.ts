@@ -678,6 +678,7 @@ _No feedback items were captured during this session._
   private generateTitle(transcription: string): string {
     // Extract first sentence
     const firstSentence = transcription.split(/[.!?]/)[0].trim();
+    if (!firstSentence) return 'Untitled feedback';
     if (firstSentence.length <= 50) return firstSentence;
     return firstSentence.slice(0, 47) + '...';
   }
